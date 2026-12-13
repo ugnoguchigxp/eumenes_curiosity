@@ -14,17 +14,21 @@ import type {
   Link,
 } from "./types.js";
 
-export const named = (x: unknown) => typeof x === "string" && !!x.trim();
+export const named = (x: unknown) =>
+  typeof x === "string" &&
+  // A printable ASCII first character is never whitespace, so skip trimming.
+  ((x.charCodeAt(0) > 32 && x.charCodeAt(0) < 127) || !!x.trim());
 export function validRef(r: Ref) {
   return !!r && named(r.id) && named(r.version);
 }
+const TARGET_KINDS = ["boolean", "string", "entity", "number"];
 export const sameScope = (a: GraphScope, b: GraphScope) =>
   a.principal === b.principal && a.scope === b.scope;
 export function targetKey(t: Target) {
   valid(t, "target");
   valid(named(t.subject), "target.subject");
   valid(named(t.predicate), "target.predicate");
-  valid(["boolean", "string", "entity", "number"].includes(t.kind), "target.kind");
+  valid(TARGET_KINDS.includes(t.kind), "target.kind");
   valid(t.condition === undefined || named(t.condition), "target.condition");
   valid(t.period === undefined || named(t.period), "target.period");
   valid(t.object === undefined || named(t.object), "target.object");
@@ -62,10 +66,22 @@ export function accepts(t: Target, a: Answer) {
       return false;
   }
 }
+/**
+ * Rows deduplicated by identity and sorted by it. Zero or one row needs no
+ * comparison, so the identity is not even computed for them.
+ */
 export function ordered<T>(rows: T[], identity: (row: T) => string = canonical) {
-  return [...new Map(rows.map((row) => [identity(row), row])).entries()]
-    .sort(([a], [b]) => compare(a, b))
-    .map(([, row]) => row);
+  if (rows.length < 2) return [...rows];
+  const unique = new Map<string, T>();
+  let text = true;
+  for (const row of rows) {
+    const id = identity(row);
+    if (typeof id !== "string") text = false;
+    unique.set(id, row);
+  }
+  // Without a comparator strings sort by UTF-16 code units, exactly as `compare` does.
+  const keys = [...unique.keys()];
+  return (text ? keys.sort() : keys.sort(compare)).map((k) => unique.get(k)!);
 }
 export function checkWorld(w: World) {
   valid(w.scope, "world.scope");
@@ -196,7 +212,7 @@ export function assess(t: Target, rows: Claim[], at: number): Assessment {
 }
 export function truth(n: Proposition, equals?: Requirement["equals"]): Link["state"] {
   if (n.status !== "settled") return "unknown";
-  return !equals || n.answers.some((a) => canonical(a) === canonical(equals))
-    ? "satisfied"
-    : "violated";
+  if (!equals) return "satisfied";
+  const wanted = n.answers.length ? canonical(equals) : "";
+  return n.answers.some((a) => canonical(a) === wanted) ? "satisfied" : "violated";
 }
