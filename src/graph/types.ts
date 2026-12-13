@@ -41,6 +41,8 @@ export type Relationship = Ref & {
   freshness?: "fresh" | "stale" | "unknown";
   requires?: Requirement[];
   impact?: number;
+  /** Past this time the relationship stops being verified and expands nothing. */
+  expiresAt?: number;
 };
 export type Hypothesis = { id: string; prediction: Answer; decision: string };
 export type ContrastTrial = {

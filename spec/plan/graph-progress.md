@@ -1,6 +1,6 @@
 # 知的好奇心の実装・検証記録
 
-2026年12月13日（日本時間）　eumenes-curiosity 0.2.0。Bun 1.4.4、TypeScript 5.9.3。計測版の公開契約は第1版を維持。[実装計画](../implementation-plan.md)と[受入表](graph-acceptance.md)に対応する。
+2026年12月13日（日本時間）　eumenes-curiosity 0.3.0。Bun 1.4.4、TypeScript 5.9.3。計測版の公開契約は第1版を維持。[実装計画](../implementation-plan.md)と[受入表](graph-acceptance.md)に対応する。
 
 ## 同じ世界について理解が変わる例
 
@@ -18,13 +18,17 @@
 | G5 | [GH01〜GH05](../../test/graph/integration/host.test.ts) | 5 | 一時 SQLite、権限、受付、割り込み、原典とグラフの更新境界、訂正の波及 |
 | G5 | [GE01〜GE04](../../test/graph/scenario/inquiry.test.ts) | 4 | 共通の未知、後から見つかる前提、実用目的のない仮説、音声区間 |
 | G5 | [GP01〜GP02](../../test/graph/consumer/package.test.ts) | 2 | オフライン導入、型、公開入口、MIT、再生結果の一致 |
+| 0.3.0 | [GI01〜GI04](../../test/graph/unit/inquiry.test.ts) | 4 | 照合中の受付と優先順位の変化で棄却しないこと、従来どおりの `stale` 棄却、約4,000関係での選択時間 |
+| 0.3.0 | [GR01〜GR04](../../test/graph/unit/reconcile.test.ts) | 4 | 項目位置だけを示すエラー、関係の期限切れ、期限なしの関係の不変、分割再開と一括探索の一致 |
+| 0.3.0 | [検索](graph-search.md) | 14 | 全文、埋め込み、ハイブリッド検索 |
 | 回帰 | [計測版](acceptance.md) | 40 | 旧 API、観測、取得、再起動、梱包 |
 
-計67項目合格、失敗・除外各0件。配布物で別途再生した24項目は再集計していない。確認には `bun run verify` を用いた。生成される `artifacts/verification/result.json` が集計、同じ場所の `cases.jsonl` が各試験の記録となる。
+計89項目合格、失敗・除外各0件。配布物で別途再生した29項目は再集計していない。確認には `bun run verify` を用いた。生成される `artifacts/verification/result.json` が集計、同じ場所の `cases.jsonl` が各試験の記録となる。
 
 - 空の一時ディレクトリへソース、試験、ロック、ビルド設定、ライセンス、README をコピーし、オフライン導入と全試験を再実行した。パッケージ本体、二つの梱包記録、二つの試験記録はすべてバイト単位で一致した。README の配布物だけを使う手順でも両方の例を再生した。
 - 条件付き関係、複数の必要条件、仮説、方法の入力、代替手段、通常の依存関係を、1〜6件ずつ再開した。すべて一括探索の結果と一致した。条件付き関係の保留理由を再開後も維持する試験を GU16 に追加した。
-- tarball の SHA-256 は `d22d9fcd083d87ac3c982dda3537343bf5aaf9e4d9eff2077a41cc00b6c7fa7c`。ソース一覧の SHA-256 は `64af11bfe0d795379cf83ed54710d6cdd3c9da2827b64541363e6f16406d14cd`。未コミットのソースから梱包したため、この配布物の `gitCommit` は `null`。
+- 0.3.0 の tarball の SHA-256 は `ffa4edb9f7bc20d0cae1e255fc9f9f90f5640cb03fc50b62ededa8ef621e3391`。ソース一覧の SHA-256 は `e325e52b961a51d9a71652c8f009e720f622db903a9f55975043c0712c570de6`。未コミットのソースから梱包したため、この配布物の `gitCommit` は `null`。
+- 0.3.0 で `selectInquiry` の隣接関係を事前に索引化した。約4,000関係・未解決1,000件で 370 ms から 4 ms になり、出力は変更前と一致した。`reconcileGraph` は内部の段階に分割し、乱択入力による新旧比較で出力の一致を確認した。
 
 ## G6 の結果
 

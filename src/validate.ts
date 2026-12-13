@@ -8,8 +8,12 @@ import type {
   Point,
   Ref,
 } from "./contracts.js";
-export function valid(ok: unknown): asserts ok {
-  if (!ok) throw new TypeError("Invalid curiosity input");
+/** `reason` is a field path such as "world.scope", never an input value. */
+export function valid(ok: unknown, reason?: string): asserts ok {
+  if (!ok)
+    throw new TypeError(
+      reason ? `Invalid curiosity input: ${reason}` : "Invalid curiosity input",
+    );
 }
 const finite = Number.isFinite;
 const id = (v: unknown) => typeof v === "string" && v.trim().length > 0;

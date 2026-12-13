@@ -24,6 +24,8 @@ import type {
   Ref,
   Requirement,
   Proposal,
+  Relationship,
+  World,
 } from "./types.js";
 
 function distinctions(p: Proposal, current: (r: Ref) => boolean) {
@@ -101,81 +103,107 @@ function diff(previous: Graph | undefined, graph: Graph): GraphRevision["changes
   return result;
 }
 
-/** World is the complete authorized slice, not an incremental bag of facts. */
-export function reconcileGraph({
-  world: w,
-  previous,
-  changes,
-  limits,
-  attempts,
-}: GraphInput): GraphRevision {
-  checkWorld(w);
-  const old = previous && sameScope(previous.scope, w.scope) ? previous : undefined;
-  const blocked = sorted([
-    ...(old?.blocked ?? []),
-    ...(changes?.forgotten ?? []),
-    ...(changes?.revoked ?? []),
-  ]);
-  const readable = w.coverage === "complete" || w.coverage === "partial";
-  const sources = ordered(
-    w.sources.filter((r) => readable && !blocked.includes(r.id)),
-    refKey,
-  );
-  const allowed = new Set(sources.map(refKey));
-  const current = (r: Ref) => validRef(r) && allowed.has(refKey(r));
-  const idOf = (t: Target) => propositionId(w.scope, t);
-  const map = new Map<string, Proposition>();
-  const prior = new Map(old?.nodes.map((n) => [n.id, n]));
-  const links: Link[] = [];
-  const limit = limits?.maxNodes ?? Number.MAX_SAFE_INTEGER;
-  valid(Number.isSafeInteger(limit) && limit >= 0 && blocked.every(named));
-  const graph: Graph = {
-    scope: { ...w.scope },
-    revision: w.revision,
-    asOf: w.asOf,
-    coverage: w.coverage,
-    sources,
-    blocked,
-    nodes: [],
-    links: [],
-    unresolved: [],
-    attempts: ordered(
-      [...(old?.attempts ?? []), ...(attempts ?? [])].filter(
-        (a) => readable && a.basis.length && a.basis.every((r) => !blocked.includes(r.id)),
+type Task = { id: string; apply: () => void };
+const expired = (e: { expiresAt?: number }, at: number) =>
+  e.expiresAt !== undefined && e.expiresAt <= at;
+
+/** Mutable working state of one reconcileGraph call; never leaves this module. */
+class Run {
+  readonly world: World;
+  readonly old: Graph | undefined;
+  readonly blocked: string[];
+  readonly readable: boolean;
+  readonly full: boolean;
+  readonly sources: Ref[];
+  readonly current: (r: Ref) => boolean;
+  readonly nodes = new Map<string, Proposition>();
+  readonly prior: Map<string, Proposition>;
+  readonly links: Link[] = [];
+  readonly limit: number;
+  readonly graph: Graph;
+  /** Non-undefined only when a validated cursor prefix of `old` may be reused. */
+  readonly resume: Graph | undefined;
+  inspected = 0;
+  truncated = false;
+  expandedTasks = 0;
+
+  constructor({ world, previous, changes, limits, attempts }: GraphInput) {
+    checkWorld(world);
+    this.world = world;
+    this.old = previous && sameScope(previous.scope, world.scope) ? previous : undefined;
+    const old = this.old;
+    this.blocked = sorted([
+      ...(old?.blocked ?? []),
+      ...(changes?.forgotten ?? []),
+      ...(changes?.revoked ?? []),
+    ]);
+    const blocked = this.blocked;
+    this.readable = world.coverage === "complete" || world.coverage === "partial";
+    const readable = this.readable;
+    this.sources = ordered(
+      world.sources.filter((r) => readable && !blocked.includes(r.id)),
+      refKey,
+    );
+    const sources = this.sources;
+    const allowed = new Set(sources.map(refKey));
+    this.current = (r: Ref) => validRef(r) && allowed.has(refKey(r));
+    this.prior = new Map(old?.nodes.map((n) => [n.id, n]));
+    this.limit = limits?.maxNodes ?? Number.MAX_SAFE_INTEGER;
+    valid(Number.isSafeInteger(this.limit) && this.limit >= 0, "limits.maxNodes");
+    valid(blocked.every(named), "changes.forgotten/revoked");
+    this.graph = {
+      scope: { ...world.scope },
+      revision: world.revision,
+      asOf: world.asOf,
+      coverage: world.coverage,
+      sources,
+      blocked,
+      nodes: [],
+      links: [],
+      unresolved: [],
+      attempts: ordered(
+        [...(old?.attempts ?? []), ...(attempts ?? [])].filter(
+          (a) => readable && a.basis.length && a.basis.every((r) => !blocked.includes(r.id)),
+        ),
       ),
-    ),
-  };
-  const full = w.coverage === "complete";
-  // The input revision identifies an immutable, authorized snapshot. Count
-  // distinct new propositions, including facts and method inputs, per page.
-  const resume =
-    full &&
-    old?.revision === w.revision &&
-    (old.coverage === "complete" || old.cursor?.revision === w.revision) &&
-    old.asOf === w.asOf &&
-    canonical(old.blocked) === canonical(blocked) &&
-    canonical(old.sources) === canonical(sources) &&
-    old.nodes.every((n) => n.basis.length && n.basis.every(current))
-      ? old
-      : undefined;
-  let inspected = 0,
-    truncated = false,
-    expandedTasks = 0;
-  function fits(t: Target) {
-    const id = idOf(t);
-    if (map.has(id) || (resume && prior.has(id))) return true;
-    if (inspected < limit) {
-      inspected++;
+    };
+    this.full = world.coverage === "complete";
+    // The input revision identifies an immutable, authorized snapshot. Count
+    // distinct new propositions, including facts and method inputs, per page.
+    const current = this.current;
+    this.resume =
+      this.full &&
+      old?.revision === world.revision &&
+      (old.coverage === "complete" || old.cursor?.revision === world.revision) &&
+      old.asOf === world.asOf &&
+      canonical(old.blocked) === canonical(blocked) &&
+      canonical(old.sources) === canonical(sources) &&
+      old.nodes.every((n) => n.basis.length && n.basis.every(current))
+        ? old
+        : undefined;
+  }
+
+  idOf(t: Target) {
+    return propositionId(this.world.scope, t);
+  }
+
+  /** Admit a proposition into this page, or report that the page is full. */
+  fits(t: Target) {
+    const id = this.idOf(t);
+    if (this.nodes.has(id) || (this.resume && this.prior.has(id))) return true;
+    if (this.inspected < this.limit) {
+      this.inspected++;
       return true;
     }
-    truncated = true;
+    this.truncated = true;
     return false;
   }
-  function ensure(t: Target) {
-    const id = idOf(t);
-    let n = map.get(id);
-    if (!n) {
-      n = {
+
+  ensure(t: Target) {
+    const id = this.idOf(t);
+    let node = this.nodes.get(id);
+    if (!node) {
+      node = {
         id,
         target: t,
         status: "open",
@@ -189,23 +217,25 @@ export function reconcileGraph({
         proposals: [],
         methods: [],
       };
-      map.set(id, n);
+      this.nodes.set(id, node);
     }
-    return n;
+    return node;
   }
-  function add(c: Claim) {
-    const n = ensure(c.target);
-    n.evidence.push(c);
-    n.basis = references(...n.basis, ...refsOf(c));
+
+  add(c: Claim) {
+    const node = this.ensure(c.target);
+    node.evidence.push(c);
+    node.basis = references(...node.basis, ...refsOf(c));
   }
-  function connect(
+
+  connect(
     from: Proposition,
     to: Proposition,
     kind: Link["kind"],
     via?: string,
     equals?: Requirement["equals"],
   ) {
-    links.push({
+    this.links.push({
       from: from.id,
       to: to.id,
       kind,
@@ -214,96 +244,111 @@ export function reconcileGraph({
       ...(equals ? { equals } : {}),
     });
   }
-  for (const c of ordered(w.claims)) {
+
+  need(t: Target, why: string, basis: Ref[], impact = 0) {
+    const node = this.ensure(t);
+    node.basis = references(...node.basis, ...basis);
+    node.reasons.push(why);
+    node.impact = Math.max(node.impact, impact);
+    return node;
+  }
+}
+
+/** Facts, plus the members of every "many" fact as boolean propositions. */
+function ingestClaims(run: Run) {
+  const { world } = run;
+  for (const c of ordered(world.claims)) {
     if (
-      (c.scope && !sameScope(w.scope, c.scope)) ||
-      !refsOf(c).every(current) ||
-      c.observedAt > w.asOf ||
-      !fits(c.target)
+      (c.scope && !sameScope(world.scope, c.scope)) ||
+      !refsOf(c).every(run.current) ||
+      c.observedAt > world.asOf ||
+      !run.fits(c.target)
     )
       continue;
-    add(c);
+    run.add(c);
     if (c.target.many && c.value.kind === "entity") {
       const { many: _, ...base } = c.target;
       const member = { ...base, kind: "boolean" as const, object: c.value.entityId };
-      if (fits(member)) add({ ...c, target: member, value: { kind: "boolean", value: true } });
+      if (run.fits(member))
+        run.add({ ...c, target: member, value: { kind: "boolean", value: true } });
     }
   }
-  for (const n of map.values()) Object.assign(n, assess(n.target, n.evidence, w.asOf));
-  for (const n of map.values())
+  for (const n of run.nodes.values())
+    Object.assign(n, assess(n.target, n.evidence, world.asOf));
+  for (const n of run.nodes.values())
     if (n.target.many)
       for (const a of n.answers)
         if (a.kind === "entity") {
-          const member = map.get(
-            idOf({ ...n.target, many: false, object: a.entityId, kind: "boolean" }),
+          const member = run.nodes.get(
+            run.idOf({ ...n.target, many: false, object: a.entityId, kind: "boolean" }),
           );
-          if (member) connect(n, member, "member");
+          if (member) run.connect(n, member, "member");
         }
-  const edges = ordered(
-    w.edges.filter((e) => current(e.source)),
-    (e) => e.id,
-  );
-  const relationship = (e: (typeof edges)[number]): Target => ({
-    subject: e.from,
-    predicate: e.relation,
-    object: e.to,
-    kind: "boolean",
-    ...(e.period ? { period: e.period } : {}),
-    ...(e.condition
-      ? { condition: canonical([idOf(e.condition.target), e.condition.equals ?? null]) }
-      : {}),
-  });
+}
+
+const relationshipTarget = (run: Run, e: Relationship): Target => ({
+  subject: e.from,
+  predicate: e.relation,
+  object: e.to,
+  kind: "boolean",
+  ...(e.period ? { period: e.period } : {}),
+  ...(e.condition
+    ? { condition: canonical([run.idOf(e.condition.target), e.condition.equals ?? null]) }
+    : {}),
+});
+
+/** Store relations as first-class propositions even with no retrieval method. */
+function ingestRelationships(run: Run, edges: Relationship[]) {
+  const { world } = run;
   const disputed = new Set<string>();
-  // Store relations as first-class propositions even with no retrieval method.
   for (const e of edges) {
-    const target = relationship(e);
-    if (!fits(target)) continue;
-    const n = ensure(target);
-    const condition = e.condition ? map.get(idOf(e.condition.target)) : undefined;
+    const target = relationshipTarget(run, e);
+    if (!run.fits(target)) continue;
+    const node = run.ensure(target);
+    const condition = e.condition ? run.nodes.get(run.idOf(e.condition.target)) : undefined;
     const applies =
       !e.condition || (condition && truth(condition, e.condition.equals) === "satisfied");
     const adopted =
       applies &&
       (!e.status || e.status === "active") &&
       (!e.freshness || e.freshness === "fresh");
-    add({
+    run.add({
       target,
       value: { kind: "boolean", value: true },
       origin: adopted ? "verified" : "hypothesis",
       source: e.source,
       observedAt: 0,
       proof: key(e.id, e.version),
+      ...(e.expiresAt !== undefined ? { expiresAt: e.expiresAt } : {}),
     });
-    Object.assign(n, assess(n.target, n.evidence, w.asOf));
-    if (e.status === "disputed") disputed.add(n.id);
-    if (disputed.has(n.id)) {
-      n.status = "disputed";
-      n.answers = [];
+    Object.assign(node, assess(node.target, node.evidence, world.asOf));
+    if (e.status === "disputed") disputed.add(node.id);
+    if (disputed.has(node.id)) {
+      node.status = "disputed";
+      node.answers = [];
     }
   }
-  function need(t: Target, why: string, basis: Ref[], impact = 0) {
-    const n = ensure(t);
-    n.basis = references(...n.basis, ...basis);
-    n.reasons.push(why);
-    n.impact = Math.max(n.impact, impact);
-    return n;
-  }
-  const tasks: { id: string; apply: () => void }[] = [];
+}
+
+/** One task per stored relationship: attach its condition, then its requirements. */
+function edgeTasks(run: Run, edges: Relationship[]): Task[] {
+  const { world } = run;
+  const tasks: Task[] = [];
   for (const e of edges) {
-    const parentId = idOf(relationship(e));
-    if (!map.has(parentId)) continue;
+    const parentId = run.idOf(relationshipTarget(run, e));
+    if (!run.nodes.has(parentId)) continue;
     tasks.push({
       id: key("edge", e.id),
       apply() {
         // The validated cursor prefix can replace the object for this ID.
         // Attach the condition and its hold to the active record.
-        const parent = map.get(parentId)!;
+        const parent = run.nodes.get(parentId)!;
         if (e.condition) {
-          if (!fits(e.condition.target)) return;
+          if (!run.fits(e.condition.target)) return;
           const test =
-            map.get(idOf(e.condition.target)) ??
-            need(e.condition.target, "condition", [e.source], e.impact);
-          connect(parent, test, "condition", e.id, e.condition.equals);
+            run.nodes.get(run.idOf(e.condition.target)) ??
+            run.need(e.condition.target, "condition", [e.source], e.impact);
+          run.connect(parent, test, "condition", e.id, e.condition.equals);
           const state = truth(test, e.condition.equals);
           if (state !== "satisfied") {
             parent.reasons.push(state === "violated" ? "inapplicable" : "conditional");
@@ -313,6 +358,7 @@ export function reconcileGraph({
         if (
           (e.status !== undefined && e.status !== "active") ||
           (e.freshness !== undefined && e.freshness !== "fresh") ||
+          expired(e, world.asOf) ||
           parent.status !== "settled" ||
           !parent.answers.some((a) => a.kind === "boolean" && a.value)
         )
@@ -333,17 +379,28 @@ export function reconcileGraph({
               ]
             : []);
         for (const r of requested) {
-          if (!fits(r.target)) return;
-          const child = need(r.target, "dependency", [e.source], e.impact);
-          connect(parent, child, "requires", e.id, r.equals);
+          if (!run.fits(r.target)) return;
+          const child = run.need(r.target, "dependency", [e.source], e.impact);
+          run.connect(parent, child, "requires", e.id, r.equals);
         }
       },
     });
   }
-  for (const p of ordered(w.proposals ?? [])) {
-    if (!p.basis.length || !p.basis.every(current) || p.trials?.some((t) => !current(t.source)))
+  return tasks;
+}
+
+/** One task per interpretation whose basis is still current and anchored on a settled fact. */
+function proposalTasks(run: Run): Task[] {
+  const { world } = run;
+  const tasks: Task[] = [];
+  for (const p of ordered(world.proposals ?? [])) {
+    if (
+      !p.basis.length ||
+      !p.basis.every(run.current) ||
+      p.trials?.some((t) => !run.current(t.source))
+    )
       continue;
-    const anchor = map.get(idOf(p.anchor));
+    const anchor = run.nodes.get(run.idOf(p.anchor));
     if (
       !anchor ||
       anchor.status !== "settled" ||
@@ -351,7 +408,7 @@ export function reconcileGraph({
         anchor.evidence.some(
           (c) =>
             (c.origin === "verified" || (c.origin === "derived" && !!c.roots?.length)) &&
-            (c.expiresAt === undefined || c.expiresAt > w.asOf) &&
+            (c.expiresAt === undefined || c.expiresAt > world.asOf) &&
             anchor.answers.some((a) => canonical(a) === canonical(c.value)) &&
             refsOf(c).some((r) => refKey(r) === refKey(b)),
         ),
@@ -359,21 +416,21 @@ export function reconcileGraph({
     )
       continue;
     tasks.push({
-      id: key("proposal", idOf(p.target), anchor.id, canonical(p)),
+      id: key("proposal", run.idOf(p.target), anchor.id, canonical(p)),
       apply() {
-        const pairs = distinctions(p, current);
+        const pairs = distinctions(p, run.current);
         if (!pairs.length && !p.assumption) return;
         if (p.assumption && !accepts(p.target, p.assumption)) return;
-        if (!fits(p.target)) return;
-        const n = need(
+        if (!run.fits(p.target)) return;
+        const node = run.need(
           p.target,
           pairs.length ? "untested_alternative" : "implicit_premise",
           p.basis,
         );
-        n.contrasts.push(...pairs);
-        n.proposals.push(p);
+        node.contrasts.push(...pairs);
+        node.proposals.push(p);
         if (p.assumption) {
-          add({
+          run.add({
             target: p.target,
             source: p.basis[0]!,
             roots: p.basis,
@@ -382,70 +439,82 @@ export function reconcileGraph({
             observedAt: 0,
             value: p.assumption,
           });
-          if (n.status === "open" && !n.answers.length) n.status = "tentative";
+          if (node.status === "open" && !node.answers.length) node.status = "tentative";
         }
-        connect(anchor, n, "assumes", undefined, p.assumption);
+        run.connect(anchor, node, "assumes", undefined, p.assumption);
       },
     });
   }
-  if (full && !truncated) {
-    const sortedTasks = tasks.sort((a, b) => compare(a.id, b.id));
-    if (resume && resume.cursor?.expanded) {
-      expandedTasks = resume.cursor.expanded;
-      for (const n of resume.nodes)
-        map.set(n.id, {
-          ...n,
-          methods: [],
-          reasons: [...n.reasons],
-          contrasts: [...n.contrasts],
-          proposals: [...n.proposals],
-          evidence: [...n.evidence],
-        });
-      links.push(...resume.links);
-    }
-    for (; expandedTasks < sortedTasks.length; expandedTasks++) {
-      sortedTasks[expandedTasks]!.apply();
-      if (truncated) break;
-    }
+  return tasks;
+}
+
+/**
+ * Run tasks in stable ID order. `expandedTasks` is the cursor: tasks before it were
+ * applied by earlier pages, whose nodes and links are restored from `resume`.
+ */
+function expandTasks(run: Run, tasks: Task[]) {
+  if (!run.full || run.truncated) return;
+  const sortedTasks = tasks.sort((a, b) => compare(a.id, b.id));
+  const { resume } = run;
+  if (resume && resume.cursor?.expanded) {
+    run.expandedTasks = resume.cursor.expanded;
+    for (const n of resume.nodes)
+      run.nodes.set(n.id, {
+        ...n,
+        methods: [],
+        reasons: [...n.reasons],
+        contrasts: [...n.contrasts],
+        proposals: [...n.proposals],
+        evidence: [...n.evidence],
+      });
+    run.links.push(...resume.links);
   }
-  // Prerequisites are edges of a method, not unconditional requirements of its target.
-  const queue = [...map.values()];
+  for (; run.expandedTasks < sortedTasks.length; run.expandedTasks++) {
+    sortedTasks[run.expandedTasks]!.apply();
+    if (run.truncated) break;
+  }
+}
+
+/** Prerequisites are edges of a method, not unconditional requirements of its target. */
+function expandMethods(run: Run) {
+  const { world, sources } = run;
+  const queue = [...run.nodes.values()];
   const expanded = new Set<string>();
   for (const n of queue) {
-    if (truncated) break;
+    if (run.truncated) break;
     if (expanded.has(n.id)) continue;
     expanded.add(n.id);
     if (
       n.status === "settled" ||
       n.reasons.includes("inapplicable") ||
-      graph.coverage !== "complete"
+      run.graph.coverage !== "complete"
     )
       continue;
     n.methods = ordered(
-      w.methods.filter((m) => usable(m, n.target, w, current)),
+      world.methods.filter((m) => usable(m, n.target, world, run.current)),
       (m) => m.id,
     );
     for (const m of n.methods)
       for (const input of m.inputs ?? []) {
-        if (!fits(input)) break;
-        const dep = need(
+        if (!run.fits(input)) break;
+        const dep = run.need(
           input,
           "method_input",
           [sources.find((r) => r.id === m.sourceId)!],
           n.impact,
         );
-        connect(n, dep, "input", m.id);
+        run.connect(n, dep, "input", m.id);
         if (!expanded.has(dep.id)) queue.push(dep);
       }
   }
-  if (truncated) {
-    graph.coverage = "partial";
-    if (full)
-      graph.cursor = { revision: w.revision, offset: map.size, expanded: expandedTasks };
-  }
-  for (const n of map.values()) {
+}
+
+/** Seal each node: order evidence, carry forward history, and settle its reasons. */
+function sealNodes(run: Run) {
+  const { world, old, blocked } = run;
+  for (const n of run.nodes.values()) {
     n.evidence = ordered(n.evidence);
-    const before = prior.get(n.id);
+    const before = run.prior.get(n.id);
     if (before) {
       n.history = before.history.filter((h) =>
         h.evidence.every((r) => !blocked.includes(r.id)),
@@ -468,19 +537,47 @@ export function reconcileGraph({
       }
     }
     if (n.status === "disputed") n.reasons.push("conflict");
-    if (n.evidence.some((c) => c.expiresAt !== undefined && c.expiresAt <= w.asOf))
-      n.reasons.push("expired");
+    if (n.evidence.some((c) => expired(c, world.asOf))) n.reasons.push("expired");
     n.reasons = sorted(n.reasons);
     n.contrasts = sorted(n.contrasts);
     n.proposals = ordered(n.proposals);
   }
-  graph.nodes = ordered([...map.values()], (n) => n.id);
-  graph.links = ordered(links);
+}
+
+/** World is the complete authorized slice, not an incremental bag of facts. */
+export function reconcileGraph(input: GraphInput): GraphRevision {
+  const run = new Run(input);
+  const { world, graph, old } = run;
+  const { changes } = input;
+  ingestClaims(run);
+  const edges = ordered(
+    world.edges.filter((e) => run.current(e.source)),
+    (e) => e.id,
+  );
+  ingestRelationships(run, edges);
+  expandTasks(run, [...edgeTasks(run, edges), ...proposalTasks(run)]);
+  expandMethods(run);
+  if (run.truncated) {
+    graph.coverage = "partial";
+    if (run.full)
+      graph.cursor = {
+        revision: world.revision,
+        offset: run.nodes.size,
+        expanded: run.expandedTasks,
+      };
+  }
+  sealNodes(run);
+  graph.nodes = ordered([...run.nodes.values()], (n) => n.id);
+  graph.links = ordered(run.links);
   graph.unresolved = graph.nodes
     .filter((n) => n.status !== "settled" && !n.reasons.includes("inapplicable"))
     .map((n) => n.id);
-  graph.links = graph.links.map((l) => ({ ...l, state: truth(map.get(l.to)!, l.equals) }));
+  graph.links = graph.links.map((l) => ({
+    ...l,
+    state: truth(run.nodes.get(l.to)!, l.equals),
+  }));
   const delta = diff(old, graph);
-  if (!readable || changes?.forgotten?.length || changes?.revoked?.length) delta.removed = [];
-  return { graph, changes: delta, inspected };
+  if (!run.readable || changes?.forgotten?.length || changes?.revoked?.length)
+    delta.removed = [];
+  return { graph, changes: delta, inspected: run.inspected };
 }

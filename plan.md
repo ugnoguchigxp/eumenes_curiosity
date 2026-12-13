@@ -1,6 +1,6 @@
 # Eumenes Curiosity 実装計画・引き継ぎ
 
-2026年12月13日（日本時間）　初版・実装未着手
+2026年12月13日（日本時間）　初版・実装未着手の時点の原案。履歴として保存する。現行の計画は [spec/implementation-plan.md](spec/implementation-plan.md) を参照。
 
 ## 目的と完了条件
 

@@ -21,18 +21,16 @@ export function validRef(r: Ref) {
 export const sameScope = (a: GraphScope, b: GraphScope) =>
   a.principal === b.principal && a.scope === b.scope;
 export function targetKey(t: Target) {
-  valid(
-    t &&
-      named(t.subject) &&
-      named(t.predicate) &&
-      ["boolean", "string", "entity", "number"].includes(t.kind),
-  );
-  valid([t.condition, t.period, t.object].every((x) => x === undefined || named(x)));
-  valid(t.kind === "number" ? named(t.unit) : t.unit === undefined);
-  valid(
-    (t.object === undefined || t.kind === "boolean") &&
-      (t.many === undefined || typeof t.many === "boolean"),
-  );
+  valid(t, "target");
+  valid(named(t.subject), "target.subject");
+  valid(named(t.predicate), "target.predicate");
+  valid(["boolean", "string", "entity", "number"].includes(t.kind), "target.kind");
+  valid(t.condition === undefined || named(t.condition), "target.condition");
+  valid(t.period === undefined || named(t.period), "target.period");
+  valid(t.object === undefined || named(t.object), "target.object");
+  valid(t.kind === "number" ? named(t.unit) : t.unit === undefined, "target.unit");
+  valid(t.object === undefined || t.kind === "boolean", "target.object");
+  valid(t.many === undefined || typeof t.many === "boolean", "target.many");
   return key(
     t.subject,
     t.predicate,
@@ -45,7 +43,8 @@ export function targetKey(t: Target) {
   );
 }
 export function propositionId(s: GraphScope, t: Target) {
-  valid(named(s.principal) && named(s.scope));
+  valid(named(s.principal), "scope.principal");
+  valid(named(s.scope), "scope.scope");
   return key("proposition", s.principal, s.scope, targetKey(t));
 }
 export function accepts(t: Target, a: Answer) {
@@ -69,49 +68,53 @@ export function ordered<T>(rows: T[], identity: (row: T) => string = canonical) 
     .map(([, row]) => row);
 }
 export function checkWorld(w: World) {
+  valid(w.scope, "world.scope");
+  valid(named(w.scope.principal), "world.scope.principal");
+  valid(named(w.scope.scope), "world.scope.scope");
+  valid(named(w.revision), "world.revision");
+  valid(Number.isFinite(w.asOf), "world.asOf");
   valid(
-    named(w.scope.principal) &&
-      named(w.scope.scope) &&
-      named(w.revision) &&
-      Number.isFinite(w.asOf),
+    ["complete", "partial", "denied", "unavailable"].includes(w.coverage),
+    "world.coverage",
   );
-  valid(["complete", "partial", "denied", "unavailable"].includes(w.coverage));
-  for (const list of [w.sources, w.methods, w.edges])
-    valid(list.every(validRef) && new Set(list.map((r) => r.id)).size === list.length);
+  for (const [field, list] of [
+    ["world.sources", w.sources],
+    ["world.methods", w.methods],
+    ["world.edges", w.edges],
+  ] as const)
+    valid(list.every(validRef) && new Set(list.map((r) => r.id)).size === list.length, field);
   for (const c of w.claims) {
     targetKey(c.target);
-    valid(
-      accepts(c.target, c.value) &&
-        validRef(c.source) &&
-        named(c.proof) &&
-        Number.isFinite(c.observedAt) &&
-        ["verified", "estimate", "hypothesis", "derived"].includes(c.origin),
-    );
-    valid(
-      (c.expiresAt === undefined || Number.isFinite(c.expiresAt)) &&
-        (c.priority === undefined || Number.isFinite(c.priority)) &&
-        (!c.roots || c.roots.every(validRef)),
-    );
-    valid(c.exhaustive === undefined || typeof c.exhaustive === "boolean");
+    valid(accepts(c.target, c.value), "claim.value");
+    valid(validRef(c.source), "claim.source");
+    valid(named(c.proof), "claim.proof");
+    valid(Number.isFinite(c.observedAt), "claim.observedAt");
+    valid(["verified", "estimate", "hypothesis", "derived"].includes(c.origin), "claim.origin");
+    valid(c.expiresAt === undefined || Number.isFinite(c.expiresAt), "claim.expiresAt");
+    valid(c.priority === undefined || Number.isFinite(c.priority), "claim.priority");
+    valid(!c.roots || c.roots.every(validRef), "claim.roots");
+    valid(c.exhaustive === undefined || typeof c.exhaustive === "boolean", "claim.exhaustive");
   }
   for (const e of w.edges) {
+    valid([e.from, e.to, e.relation].every(named), "edge.from/to/relation");
+    valid(validRef(e.source), "edge.source");
     valid(
-      [e.from, e.to, e.relation].every(named) &&
-        validRef(e.source) &&
-        (e.impact === undefined || (Number.isFinite(e.impact) && e.impact >= 0)),
+      e.impact === undefined || (Number.isFinite(e.impact) && e.impact >= 0),
+      "edge.impact",
     );
+    valid(e.expiresAt === undefined || Number.isFinite(e.expiresAt), "edge.expiresAt");
     for (const r of [...(e.requires ?? []), ...(e.condition ? [e.condition] : [])]) {
       targetKey(r.target);
-      valid(!r.equals || accepts(r.target, r.equals));
+      valid(!r.equals || accepts(r.target, r.equals), "edge.requirement.equals");
     }
   }
-  valid(w.proposals === undefined || Array.isArray(w.proposals));
+  valid(w.proposals === undefined || Array.isArray(w.proposals), "world.proposals");
   for (const p of w.proposals ?? []) {
-    valid(p && Array.isArray(p.basis) && p.basis.every(validRef));
+    valid(p && Array.isArray(p.basis) && p.basis.every(validRef), "proposal.basis");
     targetKey(p.anchor);
     targetKey(p.target);
-    valid(p.assumption === undefined || accepts(p.target, p.assumption));
-    valid(p.comparison === undefined || named(p.comparison));
+    valid(p.assumption === undefined || accepts(p.target, p.assumption), "proposal.assumption");
+    valid(p.comparison === undefined || named(p.comparison), "proposal.comparison");
     valid(
       p.alternatives === undefined ||
         (Array.isArray(p.alternatives) &&
@@ -119,6 +122,7 @@ export function checkWorld(w: World) {
             (a) => a && named(a.id) && named(a.decision) && accepts(p.target, a.prediction),
           ) &&
           new Set(p.alternatives.map((a) => a.id)).size === p.alternatives.length),
+      "proposal.alternatives",
     );
     valid(
       p.trials === undefined ||
@@ -130,16 +134,15 @@ export function checkWorld(w: World) {
               [t.operationId, t.hypothesisId, t.comparison].every(named) &&
               ["unchanged", "improved", "evidence", "refuted"].includes(t.outcome),
           )),
+      "proposal.trials",
     );
   }
   for (const m of w.methods) {
-    valid(
-      [m.scope, m.predicate, m.sourceId].every(named) &&
-        Number.isFinite(m.cost) &&
-        m.cost >= 0 &&
-        (m.expiresAt === undefined || Number.isFinite(m.expiresAt)),
-    );
-    valid(["direct", "reuse"].includes(m.kind) && typeof m.permitted === "boolean");
+    valid([m.scope, m.predicate, m.sourceId].every(named), "method.scope/predicate/sourceId");
+    valid(Number.isFinite(m.cost) && m.cost >= 0, "method.cost");
+    valid(m.expiresAt === undefined || Number.isFinite(m.expiresAt), "method.expiresAt");
+    valid(["direct", "reuse"].includes(m.kind), "method.kind");
+    valid(typeof m.permitted === "boolean", "method.permitted");
     m.inputs?.forEach(targetKey);
   }
 }

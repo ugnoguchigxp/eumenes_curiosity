@@ -1,3 +1,4 @@
+import type { Ref } from "../contracts.js";
 import { canonical, compare, key, refKey, references, sorted } from "../identity.js";
 import { valid } from "../validate.js";
 import { accepts, named, ordered, propositionId, sameScope, validRef } from "./model.js";
@@ -62,27 +63,81 @@ export function inspectGraph(g: Graph, q: Query): Inspection {
   };
 }
 
+type Index = {
+  lookup: Map<string, Proposition>;
+  sources: Map<string, Ref>;
+  from: Map<string, Link[]>;
+  inputsTo: Map<string, Link[]>;
+  parents: Map<string, Set<string>>;
+  reach: Map<string, string[]>;
+};
+
+// Adjacency is built once per call so that selection stays close to linear.
+function index(g: Graph): Index {
+  const from = new Map<string, Link[]>(),
+    inputsTo = new Map<string, Link[]>(),
+    parents = new Map<string, Set<string>>(),
+    sources = new Map<string, Ref>();
+  for (const s of g.sources) if (!sources.has(s.id)) sources.set(s.id, s);
+  for (const l of g.links) {
+    const out = from.get(l.from);
+    if (out) out.push(l);
+    else from.set(l.from, [l]);
+    if (l.kind === "input") {
+      const into = inputsTo.get(l.to);
+      if (into) into.push(l);
+      else inputsTo.set(l.to, [l]);
+    }
+    const set = parents.get(l.to);
+    if (set) set.add(l.from);
+    else parents.set(l.to, new Set([l.from]));
+  }
+  return {
+    lookup: new Map(g.nodes.map((n) => [n.id, n])),
+    sources,
+    from,
+    inputsTo,
+    parents,
+    reach: new Map(),
+  };
+}
+
+// Same traversal as inspectGraph(g, { id, direction: "in" }) without its per-call setup.
+function affected(ix: Index, id: string): string[] {
+  const cached = ix.reach.get(id);
+  if (cached) return cached;
+  const found = new Set<string>();
+  const queue = [id];
+  for (let i = 0; i < queue.length; i++) {
+    const next = queue[i]!;
+    if (found.has(next)) continue;
+    found.add(next);
+    for (const other of ix.parents.get(next) ?? []) queue.push(other);
+  }
+  found.delete(id);
+  const result = sorted([...found]);
+  ix.reach.set(id, result);
+  return result;
+}
+
 function context(
   g: Graph,
   n: Proposition,
   method: Method,
-  lookup: Map<string, Proposition>,
+  ix: Index,
   links: Link[],
 ): Inquiry | undefined {
   const dependencies = links
     .filter((l) => l.kind === "input" && l.via === method.id)
-    .map((l) => lookup.get(l.to)!);
+    .map((l) => ix.lookup.get(l.to)!);
   if (dependencies.some((d) => !d || d.status !== "settled")) return;
   const inputs = ordered(
     dependencies.map((d) => ({ id: d.id, answers: d.answers })),
     (i) => i.id,
   );
-  const source = g.sources.find((s) => s.id === method.sourceId);
+  const source = ix.sources.get(method.sourceId);
   if (!source) return;
-  const related = inspectGraph(g, { id: n.id, direction: "in" }).nodes.filter(
-    (r) => r.id !== n.id,
-  );
-  const affects = sorted(related.map((r) => r.id));
+  const affects = affected(ix, n.id);
   const inputVersion = canonical([inputs, source.version]);
   const basis = references(
     ...n.basis,
@@ -109,20 +164,22 @@ function context(
     reasons: n.reasons,
   };
 }
-export function selectInquiry(g: Graph, policy: Policy): Selection {
+
+// Viable options in priority order, plus the held reasons for every unresolved node.
+function plan(g: Graph, policy: Policy): { viable: Inquiry[]; held: Selection["held"] } {
   valid(Number.isFinite(policy.maxCost) && policy.maxCost >= 0);
   const held: Selection["held"] = [],
     options: Inquiry[] = [];
-  const lookup = new Map(g.nodes.map((n) => [n.id, n]));
+  const ix = index(g);
   const attempted = new Map(g.attempts.map((a) => [a.sourceKey, a.reason]));
   for (const id of g.unresolved) {
-    const n = lookup.get(id)!;
+    const n = ix.lookup.get(id)!;
     let reason = "no_method";
     if (!policy.enabled || !policy.allowed) reason = "disabled";
     else if (g.coverage !== "complete") reason = "incomplete";
     else if (n.reasons.includes("conditional")) reason = "condition";
     else {
-      const links = g.links.filter((l) => l.from === id);
+      const links = ix.from.get(id) ?? [];
       const choices = [...n.methods].sort(
         (a, b) =>
           Number(a.kind === "reuse") - Number(b.kind === "reuse") ||
@@ -134,7 +191,7 @@ export function selectInquiry(g: Graph, policy: Policy): Selection {
           reason = "budget";
           continue;
         }
-        const c = context(g, n, m, lookup, links);
+        const c = context(g, n, m, ix, links);
         if (!c) {
           reason = "missing_input";
           continue;
@@ -162,12 +219,11 @@ export function selectInquiry(g: Graph, policy: Policy): Selection {
   // A method's inputs have no independent value if a ready method can
   // already answer the same question without them.
   const ready = new Set(options.map((c) => c.questionId));
+  const heldBy = new Map(held.map((h) => [h.id, h]));
   const viable = options.filter((c) => {
     if (!c.reasons.every((r) => r === "method_input")) return true;
-    const bypassed = g.links
-      .filter((l) => l.kind === "input" && l.to === c.questionId)
-      .every((l) => ready.has(l.from));
-    if (bypassed) held.find((h) => h.id === c.questionId)!.reason = "alternative_ready";
+    const bypassed = (ix.inputsTo.get(c.questionId) ?? []).every((l) => ready.has(l.from));
+    if (bypassed) heldBy.get(c.questionId)!.reason = "alternative_ready";
     return !bypassed;
   });
   viable.sort(
@@ -178,6 +234,11 @@ export function selectInquiry(g: Graph, policy: Policy): Selection {
       a.method.cost - b.method.cost ||
       compare(a.questionId, b.questionId),
   );
+  return { viable, held };
+}
+
+export function selectInquiry(g: Graph, policy: Policy): Selection {
+  const { viable, held } = plan(g, policy);
   const candidate = viable[0];
   return {
     remaining: g.unresolved,
@@ -202,8 +263,15 @@ export function reviewEvidence({
     reason,
     attempt: { reason, operationKey: c.operationKey, sourceKey: c.sourceKey, basis: c.basis },
   });
-  const fresh = selectInquiry(graph, policy).candidate;
-  if (!fresh || canonical(c) !== canonical(fresh)) return reject("stale");
+  // The in-flight inquiry is usually listed as pending by the host, and a
+  // higher-priority question may have appeared meanwhile; neither makes the
+  // result stale as long as the candidate is still a viable option.
+  const pending = policy.pending?.filter((p) => p !== c.operationKey && p !== c.sourceKey);
+  const mine = canonical(c);
+  const { viable } = plan(graph, { ...policy, ...(pending ? { pending } : {}) });
+  // At most one option exists per question; compare identifiers before contents.
+  if (!viable.some((o) => o.questionId === c.questionId && canonical(o) === mine))
+    return reject("stale");
   if (
     !r?.scope ||
     !validRef(r.method) ||
