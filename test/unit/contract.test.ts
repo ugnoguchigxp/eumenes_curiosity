@@ -3,11 +3,12 @@ import { check as test, record } from "../support/evidence.js";
 import { evaluate, resolve, type Evaluation, type ResolveInput } from "eumenes-curiosity";
 import { fixture } from "../fixtures/trace.js";
 import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 test("U01 public operations and self-contained, deterministic sources", () => {
   expect(typeof evaluate).toBe("function");
   expect(typeof resolve).toBe("function");
-  const files = readdirSync("src")
+  const files = readdirSync("src", { recursive: true, encoding: "utf8" })
     .filter((f) => f.endsWith(".ts"))
     .sort();
   for (const file of files) {
@@ -15,8 +16,10 @@ test("U01 public operations and self-contained, deterministic sources", () => {
     expect(code).not.toMatch(
       /\b(?:Bun|process|Date|performance|fetch|XMLHttpRequest|crypto|require)\b|Math\.random|import\s*\(/,
     );
-    for (const match of code.matchAll(/from\s+["']([^"']+)["']/g))
-      expect(match[1]).toStartWith("./");
+    for (const match of code.matchAll(/(?:from|import)\s+["']([^"']+)["']/g)) {
+      expect(match[1]).toMatch(/^\.{1,2}\//);
+      expect(files).toContain(join(dirname(file), match[1]!.replace(/\.js$/, ".ts")));
+    }
   }
   record({ files, operations: [evaluate.name, resolve.name] });
 });

@@ -17,10 +17,17 @@ const cases = () =>
 const steps: [string, string, number][] = [
   ["typecheck", "", 0],
   ["test:unit", "U", 21],
+  ["test:graph:unit", "GU", 16],
+  ["test:search:unit", "SU", 8],
   ["test:integration", "H", 12],
+  ["test:graph:integration", "GH", 5],
+  ["test:search:integration", "SH", 3],
   ["test:scenario", "E", 3],
+  ["test:graph:scenario", "GE", 4],
+  ["test:search:scenario", "SE", 2],
   ["pack:local", "", 0],
   ["test:consumer", "P", 4],
+  ["test:graph:consumer", "GP", 2],
 ];
 for (const [task, prefix, count] of steps) {
   const cmd = "bun run " + task;
@@ -48,6 +55,19 @@ const { replays, processRestart } = evidence("P04")[0];
 const controls = rows.filter((r) => /^[HE]\d/.test(r.name));
 if (JSON.stringify(replays) !== JSON.stringify(controls))
   throw new Error("Installed behavior differs from source");
+const graphReplays = evidence("GP02")[0].replays;
+if (
+  JSON.stringify(graphReplays) !== JSON.stringify(rows.filter((r) => /^G[HE]\d/.test(r.name)))
+)
+  throw new Error("Graph replay differs from source");
+const consumer = rows.filter((r) => /^SP\d/.test(r.name));
+if (consumer.length !== 1 || !consumer[0].name.startsWith("SP01 ") || !consumer[0].passed)
+  throw new Error("Missing search consumer test");
+const searchReplays = evidence("SP01")[0].replays;
+if (
+  JSON.stringify(searchReplays) !== JSON.stringify(rows.filter((r) => /^S[HE]\d/.test(r.name)))
+)
+  throw new Error("Search replay differs from source");
 const result = {
   ...JSON.parse(readFileSync(join(root, "artifacts/pack/pack-result.json"), "utf8")),
   package: pkg.name,
@@ -60,7 +80,15 @@ const result = {
   passed: rows.length,
   failed: 0,
   skipped: 0,
-  installedReplays: replays.length,
+  installedReplays: replays.length + graphReplays.length + searchReplays.length,
+  search: {
+    passed: rows.filter((r) => r.name.startsWith("S")).length,
+    installedReplays: searchReplays.length,
+  },
+  graph: {
+    passed: rows.filter((r) => r.name.startsWith("G")).length,
+    installedReplays: graphReplays.length,
+  },
   processRestart,
   sweep: evidence("P03")[0].sweep,
   scenarios: ["E01", "E02", "E03"].map((id) => {

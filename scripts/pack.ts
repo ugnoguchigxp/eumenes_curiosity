@@ -23,20 +23,40 @@ const stage = mkdtempSync(join(out, "stage-"));
 try {
   rmSync(dist, { recursive: true, force: true });
   runCommand([process.execPath, "run", "build"], root);
-  const files = readdirSync(join(root, "src"))
+  const files = readdirSync(join(root, "src"), { recursive: true, encoding: "utf8" })
+    .filter((f) => f !== "graph")
     .sort()
     .map((f) => {
-      if (!/^[a-z-]+\.ts$/.test(f)) throw new Error("Unexpected source file " + f);
+      if (!/^(?:graph\/)?[a-z-]+\.ts$/.test(f)) throw new Error("Unexpected source file " + f);
       return { path: "src/" + f, sha256: sha(readFileSync(join(root, "src", f))) };
     });
   const built = await import(join(dist, "index.js"));
+  const graph = Object.keys(await import(join(dist, "graph/index.js"))).sort();
+  const search = Object.keys(await import(join(dist, "search.js"))).sort();
   const contract = await import(join(dist, "contracts.js"));
   const values = Object.keys(built).sort();
   if (values.join() !== "evaluate,resolve" || contract.CONTRACT_VERSION !== 1)
     throw new Error("Unexpected public surface");
   let gitCommit: string | null = null;
   try {
-    if (runCommand(["git", "rev-parse", "--show-toplevel"], root).trim() === root)
+    if (
+      runCommand(["git", "rev-parse", "--show-toplevel"], root).trim() === root &&
+      !runCommand(
+        [
+          "git",
+          "status",
+          "--porcelain",
+          "--untracked-files=all",
+          "--",
+          "src",
+          "package.json",
+          "scripts/pack.ts",
+          "tsconfig.build.json",
+          "LICENSE",
+        ],
+        root,
+      ).trim()
+    )
       gitCommit = runCommand(["git", "rev-parse", "HEAD"], root).trim();
   } catch {
     /* The source digest remains authoritative for unversioned workspaces. */
@@ -44,7 +64,7 @@ try {
   const manifest = {
     package: { name: pkg.name, version: pkg.version },
     contractVersion: contract.CONTRACT_VERSION,
-    exports: { ".": values },
+    exports: { ".": values, "./graph": graph, "./search": search },
     source: { gitCommit, sourceDigest: sha(JSON.stringify(files)), files },
     tools: { bun: Bun.version, typescript: pkg.devDependencies.typescript },
   };
@@ -58,7 +78,11 @@ try {
     type: "module",
     sideEffects: false,
     private: true,
-    exports: { ".": { types: "./dist/index.d.ts", default: "./dist/index.js" } },
+    exports: {
+      ".": { types: "./dist/index.d.ts", default: "./dist/index.js" },
+      "./search": { types: "./dist/search.d.ts", default: "./dist/search.js" },
+      "./graph": { types: "./dist/graph/index.d.ts", default: "./dist/graph/index.js" },
+    },
     files: ["dist", "distribution-manifest.json", "LICENSE"],
   });
   runCommand(

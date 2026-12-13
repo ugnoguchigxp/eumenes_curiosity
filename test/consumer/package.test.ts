@@ -53,9 +53,11 @@ check("P01 checksum, source digest, archive allowlist and manifest", () => {
     "package/LICENSE",
     "package/package.json",
     "package/distribution-manifest.json",
-    ...readdirSync(join(root, "src")).flatMap((name) =>
-      [".js", ".d.ts"].map((ext) => "package/dist/" + name.slice(0, -3) + ext),
-    ),
+    ...readdirSync(join(root, "src"), { recursive: true, encoding: "utf8" })
+      .filter((name) => name !== "graph")
+      .flatMap((name) =>
+        [".js", ".d.ts"].map((ext) => "package/dist/" + name.slice(0, -3) + ext),
+      ),
   ];
   expect(files).toEqual(expected.sort());
   expect(pkg.license).toBe("MIT");
@@ -64,7 +66,8 @@ check("P01 checksum, source digest, archive allowlist and manifest", () => {
   expect(JSON.parse(run(["tar", "-xOf", tgz, "package/distribution-manifest.json"]))).toEqual(
     manifest,
   );
-  const sources = readdirSync(join(root, "src"))
+  const sources = readdirSync(join(root, "src"), { recursive: true, encoding: "utf8" })
+    .filter((name) => name !== "graph")
     .sort()
     .map((name) => ({ path: "src/" + name, sha256: hash(join(root, "src", name)) }));
   expect(manifest.source.files).toEqual(sources);

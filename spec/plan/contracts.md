@@ -1,6 +1,6 @@
 # Curiosity の入出力と処理規則
 
-[実装計画](../implementation-plan.md)の C1〜C6 で使う契約版1。正確な型は[公開型](../../src/contracts.ts)を参照。挙動は[受入ケース](acceptance.md)で固定する。
+[計測版の実装計画](../implementation-plan-v1.md)の C1〜C6 で使う契約版1。正確な型は[公開型](../../src/contracts.ts)を参照。挙動は[受入ケース](acceptance.md)で固定する。
 
 ## 1. 公開入口
 
