@@ -5,6 +5,7 @@ import {
   type Embed,
   type SearchQuery,
 } from "eumenes-curiosity/search";
+import { propositionId } from "eumenes-curiosity/graph";
 import { eventIndex, eventGraph, eventLabel } from "../../../examples/search.js";
 import { check, record } from "../../support/evidence.js";
 import { encoder } from "../../fixtures/search.js";
@@ -199,5 +200,186 @@ check(
     expect(() =>
       createSearchIndex({ ...eventGraph(), scope: { scope: "other", principal: "demo" } }),
     ).toThrow("invalid_search_document");
+  },
+);
+
+check(
+  "SU09 embedder checks precede empty-set shortcuts, BM25 isolates statuses, and vector normalization scales safely",
+  async () => {
+    const graph = eventGraph();
+    const index = createSearchIndex(graph);
+    // Missing embedder throws even when eligible set is empty.
+    await expect(
+      index.search({ mode: "embedding", text: "a", statuses: ["disputed"] }),
+    ).rejects.toThrow("embedding_unavailable");
+
+    // BM25 scores over `open` documents do not vary with filtered-out `settled` documents.
+    const extraGraph = {
+      ...graph,
+      nodes: [
+        ...graph.nodes,
+        ...Array.from({ length: 5 }, (_, k) => {
+          const base = graph.nodes.find((n) => n.status === "settled")!;
+          const target = { ...base.target, subject: "市民ホール別件" + k };
+          return {
+            ...base,
+            id: propositionId(graph.scope, target),
+            target,
+          };
+        }),
+      ],
+    };
+    const a = await index.search({ mode: "fulltext", text: "市民ホール", statuses: ["open"] });
+    const b = await createSearchIndex(extraGraph).search({
+      mode: "fulltext",
+      text: "市民ホール",
+      statuses: ["open"],
+    });
+    expect(a.hits[0]!.score).toBe(b.hits[0]!.score);
+
+    // Extreme finite vectors normalize without underflow/overflow; invalid roles throw; concurrent searches deduplicate passages.
+    let passageCalls = 0;
+    const embed: Embed = async (texts, role) => {
+      if (role === "passage") {
+        passageCalls++;
+        await Bun.sleep(10);
+      }
+      return {
+        space: "scaled",
+        dimension: 2,
+        vectors: texts.map(() => [1e-200, 1e-200]),
+      };
+    };
+    const [r1, r2] = await Promise.all([
+      index.search({ mode: "embedding", text: "q1" }, embed),
+      index.search({ mode: "embedding", text: "q2" }, embed),
+    ]);
+    expect(r1.hits.length).toBeGreaterThan(0);
+    expect(r2.hits.length).toBeGreaterThan(0);
+    expect(passageCalls).toBe(1);
+
+    const ruri = createRuriEmbedder({
+      space: "s",
+      dimension: 1,
+      encode: async (t) => t.map(() => [1]),
+    });
+    await expect(ruri(["hello"], "bad" as "query")).rejects.toThrow("invalid_embedding_role");
+
+    // Non-relationship condition is searchable when not serialized as a proposition ID.
+    const condTarget = {
+      subject: "市民ホール",
+      predicate: "料金",
+      kind: "number" as const,
+      unit: "円",
+      condition: "夜間利用",
+    };
+    const condNode = {
+      ...graph.nodes[0]!,
+      id: propositionId(graph.scope, condTarget),
+      target: condTarget,
+      answers: [],
+      status: "open" as const,
+    };
+    const condIndex = createSearchIndex({ ...graph, nodes: [condNode] });
+    expect((await condIndex.search({ mode: "fulltext", text: "夜間利用" })).hits).toHaveLength(
+      1,
+    );
+
+    // Invalid graph.scope and invalid node.target throw consistent invalid_search_document errors.
+    expect(() =>
+      createSearchIndex({ ...graph, scope: { principal: "", scope: graph.scope.scope } }),
+    ).toThrow("invalid_search_document");
+    expect(() =>
+      createSearchIndex({
+        ...graph,
+        nodes: [
+          {
+            ...condNode,
+            target: { ...condTarget, unit: undefined },
+          },
+        ],
+      }),
+    ).toThrow("invalid_search_document");
+  },
+);
+
+check(
+  "SU10 SearchIndex.update incrementally updates lexical postings and reuses unchanged vectors safely",
+  async () => {
+    const g0 = eventGraph();
+    const embedCalls: string[][] = [];
+    const baseEmbed = encoder();
+    const spyEmbed: Embed = async (texts, role) => {
+      if (role === "passage") embedCalls.push([...texts]);
+      return baseEmbed.embed(texts, role);
+    };
+
+    const idx0 = createSearchIndex(g0, eventLabel);
+    const initialFulltext = await idx0.search({ mode: "fulltext", text: "市民ホール" });
+    const initialHybrid = await idx0.search({ mode: "hybrid", text: "ホールの予約" }, spyEmbed);
+    expect(embedCalls).toHaveLength(1);
+    expect(embedCalls[0]!.length).toBe(g0.nodes.length);
+
+    // Update exactly 1 node (市民ホール becomes settled: true) and remove 1 node (台風).
+    const removedId = g0.nodes.find((n) => n.target.subject === "台風")!.id;
+    const hallNode = g0.nodes.find((n) => n.target.subject === "市民ホール")!;
+    const g1 = {
+      ...g0,
+      revision: "2",
+      nodes: g0.nodes
+        .filter((n) => n.id !== removedId)
+        .map((n) =>
+          n.id === hallNode.id
+            ? {
+                ...n,
+                status: "settled" as const,
+                answers: [{ kind: "boolean" as const, value: true }],
+              }
+            : n,
+        ),
+    };
+
+    const idx1 = idx0.update(g1);
+    // Original index remains immutable and still returns removed node.
+    expect(await idx0.search({ mode: "fulltext", text: "市民ホール" })).toEqual(
+      initialFulltext,
+    );
+    expect(initialHybrid.hits.length).toBeGreaterThan(0);
+
+    // Fulltext and hybrid match a freshly built index identically.
+    const fresh = createSearchIndex(g1, eventLabel);
+    expect(await idx1.search({ mode: "fulltext", text: "市民ホール" })).toEqual(
+      await fresh.search({ mode: "fulltext", text: "市民ホール" }),
+    );
+    embedCalls.length = 0;
+    const updatedHybrid = await idx1.search({ mode: "hybrid", text: "ホールの予約" }, spyEmbed);
+    // Only the 1 modified node (roomNode) is re-embedded; unchanged nodes reuse cached vectors!
+    expect(embedCalls).toHaveLength(1);
+    expect(embedCalls[0]).toHaveLength(1);
+    expect(updatedHybrid).toEqual(
+      await fresh.search({ mode: "hybrid", text: "ホールの予約" }, baseEmbed.embed),
+    );
+    // Removed node is never returned in embedding search.
+    expect(updatedHybrid.hits.some((h) => h.id === removedId)).toBeFalse();
+
+    // Denied coverage or scope change resets vector cache completely.
+    const denied = idx1.update({ ...g1, coverage: "denied" });
+    expect((await denied.search({ mode: "fulltext", text: "市民ホール" })).hits).toEqual([]);
+    const restored = denied.update(g1);
+    embedCalls.length = 0;
+    await restored.search({ mode: "embedding", text: "ホールの予約" }, spyEmbed);
+    expect(embedCalls[0]!.length).toBe(g1.nodes.length);
+
+    const otherScope = idx1.update({
+      ...g1,
+      scope: { principal: "other", scope: "lab" },
+      nodes: g1.nodes.map((n) => ({
+        ...n,
+        id: propositionId({ principal: "other", scope: "lab" }, n.target),
+      })),
+    });
+    embedCalls.length = 0;
+    await otherScope.search({ mode: "embedding", text: "ホールの予約" }, spyEmbed);
+    expect(embedCalls[0]!.length).toBe(g1.nodes.length);
   },
 );

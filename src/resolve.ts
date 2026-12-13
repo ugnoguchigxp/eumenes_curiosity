@@ -2,9 +2,23 @@ import type { Hold, Resolution, ResolveInput } from "./contracts.js";
 import { evaluate } from "./evaluate.js";
 import { canonical, contextKey, pointKey, refKey, sourceKey } from "./identity.js";
 import { checkObservation } from "./readings.js";
-import { context, point, valid } from "./validate.js";
+import { context, id, point, ref, valid } from "./validate.js";
 
-export function resolve({ candidate, current, result, limits }: ResolveInput): Resolution {
+export function resolve(input: ResolveInput): Resolution {
+  valid(!!input && typeof input === "object" && !Array.isArray(input), "resolve");
+  const { candidate, current, result, limits } = input;
+  valid(
+    !!candidate &&
+      typeof candidate === "object" &&
+      id(candidate.operationKey) &&
+      id(candidate.questionId) &&
+      id(candidate.inputVersion) &&
+      !!candidate.method &&
+      ref(candidate.method) &&
+      ref(candidate.method.source),
+    "candidate",
+  );
+  valid(!!current && typeof current === "object", "current");
   const reject = (reason: Hold): Resolution => ({
     status: "rejected",
     reason,
@@ -18,18 +32,30 @@ export function resolve({ candidate, current, result, limits }: ResolveInput): R
   if (e.status !== "candidate" || canonical(e.candidate) !== canonical(candidate))
     return reject("stale");
   const { check, method, operationKey } = e.candidate;
-  if (result.operationKey !== operationKey || refKey(result.method) !== refKey(method))
+  if (
+    !result ||
+    typeof result !== "object" ||
+    result.operationKey !== operationKey ||
+    !ref(result.method) ||
+    refKey(result.method) !== refKey(method)
+  )
     return reject("mismatch");
   if (result.status === "failed") {
-    valid(["unmeasured", "unavailable", "contradiction", "expired"].includes(result.reason));
+    valid(
+      ["unmeasured", "unavailable", "contradiction", "expired"].includes(result.reason),
+      "result.reason",
+    );
     return reject(result.reason);
   }
-  valid(result.status === "found");
+  valid(result.status === "found", "result.status");
   const o = result.observation,
     s = current.snapshot;
   if (
+    !o ||
+    typeof o !== "object" ||
     !context(o.context) ||
     !point(o.point) ||
+    !ref(o.source) ||
     pointKey(o.point) !== pointKey(check.point) ||
     contextKey(o.context) !== contextKey(check.context) ||
     refKey(o.source) !== refKey(method.source) ||

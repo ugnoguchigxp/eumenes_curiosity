@@ -1,5 +1,10 @@
 export type * from "./types.js";
 export { propositionId } from "./model.js";
 export { reconcileGraph } from "./reconcile.js";
-export { inspectGraph, selectInquiry, reviewEvidence } from "./inquiry.js";
+export { inspectGraph } from "./inspect.js";
+export { selectInquiry } from "./select.js";
+export { reviewEvidence } from "./review.js";
 export { measurementGraph } from "./measurements.js";
+export { compileGraph } from "./session.js";
+export { createCatalog } from "./catalog.js";
+export { reconcilePartitioned, reconcileIncremental } from "./partition.js";

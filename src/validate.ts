@@ -1,5 +1,6 @@
 import { CONTRACT_VERSION } from "./contracts.js";
 import { valueId } from "./identity.js";
+import { named, valid, validRef } from "./shared.js";
 import type {
   Comparison,
   Context,
@@ -8,81 +9,131 @@ import type {
   Point,
   Ref,
 } from "./contracts.js";
-/** `reason` is a field path such as "world.scope", never an input value. */
-export function valid(ok: unknown, reason?: string): asserts ok {
-  if (!ok)
-    throw new TypeError(
-      reason ? `Invalid curiosity input: ${reason}` : "Invalid curiosity input",
-    );
-}
+export { valid };
 const finite = Number.isFinite;
-const id = (v: unknown) => typeof v === "string" && v.trim().length > 0;
+const obj = (v: unknown): v is Record<string, unknown> =>
+  !!v && typeof v === "object" && !Array.isArray(v);
+export const id = named;
 const uint = (v: unknown) => Number.isSafeInteger(v) && Number(v) >= 0;
-const ref = (r: Ref) => id(r.id) && id(r.version);
+export const ref = validRef;
 const unique = (items: Ref[]) =>
-  items.every(ref) && new Set(items.map((i) => i.id)).size === items.length;
+  Array.isArray(items) &&
+  items.every(ref) &&
+  new Set(items.map((i) => i.id)).size === items.length;
+const HOLDS = new Set([
+  "unmeasured",
+  "unavailable",
+  "contradiction",
+  "expired",
+  "insufficient_scope",
+  "stale",
+  "mismatch",
+  "not_measured",
+  "limit",
+  "cycle",
+  "add_instrumentation",
+  "equal",
+  "budget",
+  "no_impact",
+  "no_method",
+  "forgotten",
+]);
 export function context(c: Context) {
-  return [c.principal, c.scope, c.target, c.trace, c.clock, c.unit, c.condition].every(id);
+  return (
+    obj(c) && [c.principal, c.scope, c.target, c.trace, c.clock, c.unit, c.condition].every(id)
+  );
 }
-export const point = (p: Point) => id(p.event) && (p.ordinal === undefined || uint(p.ordinal));
+export const point = (p: Point) =>
+  obj(p) && id(p.event) && (p.ordinal === undefined || uint(p.ordinal));
 function comparison(c: Comparison) {
   return (
+    obj(c) &&
     [c.purpose, c.metric, c.condition].every(id) &&
     finite(c.baseline) &&
     ["min", "max"].includes(c.direction)
   );
 }
 function definitions(defs: Definition[]) {
-  valid(unique(defs));
+  valid(unique(defs), "definitions");
   for (const d of defs) {
     valid(
       id(d.purpose) &&
         point(d.start) &&
         point(d.end) &&
         (d.split === undefined || point(d.split)),
+      "definitions",
     );
     valid(
       typeof d.instrumented === "boolean" &&
         finite(d.impact) &&
         d.impact >= 0 &&
+        Array.isArray(d.updates) &&
         d.updates.every(id),
+      "definitions",
     );
-    valid([d.before, d.after].every((x) => x === undefined || id(x)));
+    valid(
+      [d.before, d.after].every((x) => x === undefined || id(x)),
+      "definitions",
+    );
   }
 }
-export function validate({ snapshot: s, previous, changes, limits: l }: EvaluationInput) {
+export function validate(input: EvaluationInput) {
+  valid(obj(input), "input");
+  const { snapshot: s, previous, changes, limits: l } = input;
+  valid(obj(s), "snapshot");
+  valid(obj(l), "limits");
   valid(
     s.contractVersion === CONTRACT_VERSION &&
       context(s.context) &&
       finite(s.asOf) &&
       comparison(s.comparison) &&
       s.context.condition === s.comparison.condition,
+    "snapshot",
   );
-  valid(uint(l.maxNodes) && uint(l.maxDepth) && finite(l.maxCost) && l.maxCost >= 0);
+  valid(uint(l.maxNodes) && uint(l.maxDepth) && finite(l.maxCost) && l.maxCost >= 0, "limits");
   valid(
     ["complete", "partial", "unavailable", "denied", "protected", "disabled"].includes(
       s.coverage,
     ),
+    "snapshot.coverage",
   );
-  valid(s.roots.every(id) && unique(s.sources) && unique(s.methods));
-  valid(new Set(s.hypotheses.map((h) => h.id)).size === s.hypotheses.length);
+  valid(
+    Array.isArray(s.roots) &&
+      s.roots.every(id) &&
+      unique(s.sources) &&
+      unique(s.methods) &&
+      Array.isArray(s.hypotheses) &&
+      Array.isArray(s.observations) &&
+      Array.isArray(s.trials),
+    "snapshot",
+  );
+  valid(
+    s.hypotheses.every((h) => obj(h)) &&
+      new Set(s.hypotheses.map((h) => h.id)).size === s.hypotheses.length,
+    "snapshot.hypotheses",
+  );
   definitions(s.definitions);
-  if (s.reference) {
-    valid(comparison(s.reference.comparison));
+  if (s.reference !== undefined) {
+    valid(obj(s.reference) && comparison(s.reference.comparison), "snapshot.reference");
     definitions(s.reference.definitions);
   }
-  if (s.relatedGoal) valid(ref(s.relatedGoal));
+  if (s.relatedGoal !== undefined) valid(ref(s.relatedGoal), "snapshot.relatedGoal");
   for (const o of s.observations) {
     valid(
-      context(o.context) &&
+      obj(o) &&
+        context(o.context) &&
         point(o.point) &&
         ref(o.source) &&
         id(o.proof) &&
         finite(o.value) &&
         finite(o.observedAt) &&
         (o.expiresAt === undefined || finite(o.expiresAt)),
+      "snapshot.observations",
     );
-    valid(["measured", "estimate", "derived", "hypothesis"].includes(o.origin));
+    valid(
+      ["measured", "estimate", "derived", "hypothesis"].includes(o.origin),
+      "snapshot.observations",
+    );
   }
   for (const t of s.trials)
     valid(
@@ -91,18 +142,27 @@ export function validate({ snapshot: s, previous, changes, limits: l }: Evaluati
         id(t.hypothesisId) &&
         finite(t.result) &&
         ref(t.source) &&
+        Array.isArray(t.evidence) &&
         t.evidence.every(ref) &&
+        Array.isArray(t.counterevidence) &&
         t.counterevidence.every(ref),
+      "snapshot.trials",
     );
   for (const h of s.hypotheses)
-    valid([h.id, h.intervalId, h.decision].every(id) && ["before", "after"].includes(h.longer));
+    valid(
+      [h.id, h.intervalId, h.decision].every(id) && ["before", "after"].includes(h.longer),
+      "snapshot.hypotheses",
+    );
   for (const m of s.methods) {
     valid(
-      [m.scope, m.sourceId, m.unit].every(id) &&
+      obj(m) &&
+        [m.scope, m.sourceId, m.unit].every(id) &&
+        Array.isArray(m.events) &&
         m.events.every(id) &&
         finite(m.cost) &&
         m.cost >= 0 &&
         typeof m.permitted === "boolean",
+      "snapshot.methods",
     );
     valid(
       (m.kind === "direct" || m.kind === "reuse") &&
@@ -110,64 +170,92 @@ export function validate({ snapshot: s, previous, changes, limits: l }: Evaluati
         ["trace", "trace_and_ordinal"].includes(m.input) &&
         ["number", "text"].includes(m.output) &&
         (m.expiresAt === undefined || finite(m.expiresAt)),
+      "snapshot.methods",
     );
-    if (m.asset)
+    if (m.asset !== undefined)
       valid(
-        ref(m.asset.verification) &&
+        obj(m.asset) &&
+          ref(m.asset.verification) &&
           ["incomplete_history", "inexact_match"].includes(m.asset.limitation) &&
           [m.asset.originalUse, m.asset.rejectedBecause, m.asset.verifiedVersion].every(id),
+        "snapshot.methods.asset",
       );
   }
-  for (const ids of [changes?.changed, changes?.revoked, changes?.forgotten])
-    if (ids !== undefined) valid(ids.every(id));
-  if (previous) {
+  if (changes !== undefined) {
+    valid(obj(changes), "changes");
+    for (const ids of [changes.changed, changes.revoked, changes.forgotten])
+      if (ids !== undefined) valid(Array.isArray(ids) && ids.every(id), "changes");
+  }
+  if (previous !== undefined) {
+    valid(obj(previous), "previous");
     valid(
       context(previous.context) &&
+        Array.isArray(previous.blocked) &&
         previous.blocked.every(id) &&
+        Array.isArray(previous.attempts) &&
         previous.attempts.every(
           (a) =>
+            obj(a) &&
             id(a.operationKey) &&
             id(a.reason) &&
+            HOLDS.has(a.reason) &&
             (a.sourceKey === undefined || id(a.sourceKey)),
         ) &&
-        new Set(previous.values.map((v) => v.id)).size === previous.values.length &&
+        Array.isArray(previous.values) &&
+        new Set(previous.values.map((v) => obj(v) && v.id)).size === previous.values.length &&
+        Array.isArray(previous.reports) &&
         previous.reports.every(
-          (r) => id(r.id) && r.evidence.every(ref) && r.dependsOn.every(id),
+          (r) =>
+            obj(r) &&
+            id(r.id) &&
+            Array.isArray(r.evidence) &&
+            r.evidence.every(ref) &&
+            Array.isArray(r.dependsOn) &&
+            r.dependsOn.every(id),
         ) &&
         new Set(previous.reports.map((r) => r.id)).size === previous.reports.length,
+      "previous",
     );
     for (const value of previous.values) {
       valid(
-        value.id === valueId(previous.context, value.intervalId, value.part) &&
+        obj(value) &&
+          value.id === valueId(previous.context, value.intervalId, value.part) &&
           id(value.intervalId) &&
           ref(value.definition) &&
           value.definition.id === value.intervalId &&
+          Array.isArray(value.evidence) &&
           value.evidence.every(ref) &&
           finite(value.value) &&
           value.value >= 0 &&
           typeof value.estimated === "boolean" &&
           value.unit === previous.context.unit &&
+          Array.isArray(value.inputs) &&
           value.inputs.every(finite) &&
           ["total", "before", "after"].includes(value.part),
+        "previous.values",
       );
       const { inputs, part } = value;
-      valid(inputs.length === (part === "total" ? 2 : 3));
+      valid(inputs.length === (part === "total" ? 2 : 3), "previous.values.inputs");
       const start = inputs[0]!,
         mid = inputs[1]!,
         end = inputs.at(-1)!;
       const total = end - start;
-      valid(start <= mid && mid <= end && finite(total));
+      valid(start <= mid && mid <= end && finite(total), "previous.values.inputs");
       const length = part === "before" ? mid - start : part === "after" ? end - mid : total;
       valid(
         value.value === length &&
           value.fraction === (part !== "total" && total > 0 ? length / total : undefined),
+        "previous.values",
       );
     }
-    if (previous.open)
+    if (previous.open !== undefined)
       valid(
-        id(previous.open.operationKey) &&
+        obj(previous.open) &&
+          id(previous.open.operationKey) &&
           id(previous.open.questionId) &&
+          Array.isArray(previous.open.evidence) &&
           previous.open.evidence.every(ref),
+        "previous.open",
       );
   }
 }

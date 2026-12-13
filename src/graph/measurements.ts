@@ -2,7 +2,6 @@ import type { EvaluationInput, Point } from "../contracts.js";
 import { canonical, contextKey, key, pointKey, refKey } from "../identity.js";
 import { evaluate } from "../evaluate.js";
 import { reconcileGraph } from "./reconcile.js";
-import { propositionId } from "./model.js";
 import type { Graph, Target, World, Claim } from "./types.js";
 
 // The numeric adapter preserves the original evaluator's range and ordinal
@@ -39,17 +38,42 @@ export function measurementGraph(input: EvaluationInput, previous?: Graph) {
   const w: World = {
     scope: { principal, scope },
     revision: canonical([
+      s.coverage,
+      s.roots,
+      s.comparison,
+      evaluation.state.blocked,
       s.sources,
       s.definitions,
-      s.observations.map((o) => [o.observedAt, o.value]),
+      s.observations.map((o) => [
+        o.point,
+        o.source,
+        o.proof,
+        o.observedAt,
+        o.expiresAt ?? null,
+        o.origin,
+        o.value,
+      ]),
     ]),
     asOf: s.asOf,
     coverage:
-      s.coverage === "complete" ? "complete" : s.coverage === "partial" ? "partial" : "denied",
+      s.coverage === "complete"
+        ? "complete"
+        : s.coverage === "partial"
+          ? "partial"
+          : s.coverage === "unavailable"
+            ? "unavailable"
+            : "denied",
     claims,
     edges: [],
     methods: [],
     sources: [...s.sources],
+  };
+  const usedSourceIds = new Set(w.sources.map((src) => src.id));
+  const syntheticSource = (defId: string, version: string) => {
+    let id = key("definition", defId);
+    for (let n = 1; usedSourceIds.has(id); n++) id = key("definition", defId, n);
+    usedSourceIds.add(id);
+    return { id, version };
   };
   const relevant = new Set(evaluation.state.values.map((v) => v.intervalId));
   const q =
@@ -58,9 +82,19 @@ export function measurementGraph(input: EvaluationInput, previous?: Graph) {
       : evaluation.status === "deferred"
         ? evaluation.question
         : undefined;
+  const derivations: { from: Target; to: Target }[] = [];
+  for (const d of s.definitions) {
+    const split = d.split;
+    if (!split) continue;
+    const child = s.definitions.find(
+      (c) => (c.id === d.before || c.id === d.after) && q?.intervalIds.includes(c.id),
+    );
+    if (child && q) derivations.push({ from: target(q.check.point), to: target(split) });
+  }
+  if (derivations.length) w.derivations = derivations;
   for (const id of q?.intervalIds ?? []) relevant.add(id);
   for (const d of s.definitions.filter((d) => relevant.has(d.id))) {
-    const source = { id: key("definition", d.id), version: d.version };
+    const source = syntheticSource(d.id, d.version);
     w.sources.push(source);
     const split = d.split ?? (q?.intervalIds.includes(d.id) ? q.check.point : undefined);
     if (split)
@@ -91,28 +125,5 @@ export function measurementGraph(input: EvaluationInput, previous?: Graph) {
     previous,
     changes: { forgotten: evaluation.state.blocked },
   });
-  const g = update.graph;
-  const id = (t: Target) => propositionId(g.scope, t);
-  for (const d of s.definitions) {
-    const split = d.split;
-    if (!split) continue;
-    const pivot = id(target(split));
-    const child = s.definitions.find(
-      (c) => (c.id === d.before || c.id === d.after) && q?.intervalIds.includes(c.id),
-    );
-    if (
-      child &&
-      q &&
-      g.nodes.some((n) => n.id === id(target(q.check.point))) &&
-      g.nodes.some((n) => n.id === pivot && n.status === "settled")
-    ) {
-      g.links.push({
-        from: id(target(q.check.point)),
-        to: pivot,
-        kind: "derived",
-        state: "satisfied",
-      });
-    }
-  }
   return { evaluation, ...update };
 }

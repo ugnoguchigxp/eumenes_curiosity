@@ -34,6 +34,15 @@ function eligible(
       return "no_method";
   }
 }
+const HOLD_PRIORITY: Partial<Record<Hold, number>> = {
+  no_method: 0,
+  stale: 1,
+  expired: 2,
+  forgotten: 3,
+  budget: 4,
+};
+const holdRank = (h: Hold) => HOLD_PRIORITY[h] ?? 5;
+
 export function choose(
   s: Snapshot,
   questions: Question[],
@@ -53,6 +62,9 @@ export function choose(
   );
   for (const q of questions) {
     let reason: Hold = "no_method";
+    const bump = (next: Hold) => {
+      if (holdRank(next) > holdRank(reason)) reason = next;
+    };
     if (!q.impact || !q.updates.length) {
       hold ??= { question: q, reason: "no_impact" };
       continue;
@@ -71,18 +83,18 @@ export function choose(
     for (const m of methods) {
       const failure = eligible(s, q.check.point, m, blocked);
       if (failure) {
-        if (failure !== "no_method") reason = failure;
+        if (failure !== "no_method") bump(failure);
         continue;
       }
       if (m.cost > maxCost) {
-        reason = "budget";
+        bump("budget");
         continue;
       }
       const source = s.sources.find((r) => r.id === m.sourceId)!;
       const operationKey = operation(m);
       const previous = attemptedSources.get(m.sourceId);
       if (previous) {
-        reason = previous;
+        bump(previous);
         continue;
       }
       const reuse = m.kind === "reuse" ? m.asset : undefined;

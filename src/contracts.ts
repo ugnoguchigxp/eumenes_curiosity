@@ -1,6 +1,6 @@
+import type { Asset, Ref } from "./shared.js";
+export type { Asset, Ref };
 export const CONTRACT_VERSION = 1 as const;
-/** Current, host-verified source revisions belong to exactly one snapshot context. */
-export type Ref = { id: string; version: string };
 export type Context = {
   principal: string;
   scope: string;
@@ -52,13 +52,6 @@ export type Trial = Comparison & {
   source: Ref;
   evidence: Ref[];
   counterevidence: Ref[];
-};
-export type Asset = {
-  originalUse: string;
-  rejectedBecause: string;
-  limitation: "incomplete_history" | "inexact_match";
-  verification: Ref;
-  verifiedVersion: string;
 };
 export type Method = Ref & {
   label?: string;

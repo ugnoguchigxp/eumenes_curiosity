@@ -1,6 +1,6 @@
 import { expect } from "bun:test";
 import type { EvaluationInput, Observation, Resolution, ResolveInput } from "eumenes-curiosity";
-import { arrival, fixture, ref } from "../fixtures/trace.js";
+import { arrival, fixture, observation, point, ref } from "../fixtures/trace.js";
 import { answer, candidate, check, run } from "../support/evidence.js";
 
 function request(i: EvaluationInput, n: number) {
@@ -308,3 +308,45 @@ check("U21 invalid persisted lengths, operands, parts and fractions are rejected
     expect(() => run({ ...i, previous })).toThrow(TypeError);
   }
 });
+
+check(
+  "U22 depth limits are per-root and malformed evaluation/resolve inputs fail cleanly",
+  () => {
+    const i = fixture("A");
+    const s = i.snapshot;
+    s.observations.push(
+      arrival(i, 1100),
+      observation(s.context, "x1", 100, "log"),
+      observation(s.context, "x2", 500, "log"),
+    );
+    s.definitions.push({
+      id: "z_rootB",
+      version: "1",
+      purpose: s.comparison.purpose,
+      start: point("x1"),
+      end: point("x2"),
+      split: point("xmid"),
+      instrumented: true,
+      impact: 5,
+      updates: ["uB"],
+    });
+    s.roots = [s.roots[0]!, "z_rootB"];
+    const bounded = run({ ...i, limits: { maxNodes: 100, maxCost: 10, maxDepth: 0 } });
+    expect(bounded.status).toBe("deferred");
+    if (bounded.status === "deferred") expect(bounded.reason).toBe("limit");
+    expect(
+      bounded.state.values.some((v) => v.intervalId === "z_rootB" && v.part === "total"),
+    ).toBe(true);
+
+    expect(() => run({ ...i, snapshot: null as unknown as typeof s })).toThrow(
+      "Invalid curiosity input: snapshot",
+    );
+    const q = request(fixture(), 1100);
+    expect(
+      answer({
+        ...q,
+        result: { ...q.result, method: null as unknown as typeof q.result.method },
+      }),
+    ).toMatchObject({ status: "rejected", reason: "mismatch" });
+  },
+);

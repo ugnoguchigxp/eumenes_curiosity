@@ -16,7 +16,7 @@ Eumenes は、**知っていることと、まだ確かめる必要があるこ�
 
 ## まず試す
 
-`eumenes-curiosity` 0.3.0 は実行時の外部依存がない ESM パッケージです。Bun 1.4.4 と TypeScript 5.9.3 で検証しました。以下は手元のチェックアウトで実行できます。API キーや Eumenes 本体は不要です。
+`eumenes-curiosity` 0.4.0 は実行時の外部依存がない ESM パッケージです。Bun 1.4.4 と TypeScript 5.9.3 で検証しました。以下は手元のチェックアウトで実行できます。API キーや Eumenes 本体は不要です。
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts
@@ -31,6 +31,18 @@ bun -e 'import { explore } from "./examples/graph.ts"; console.log(JSON.stringif
   { "before": 2, "checked": "room", "effects": ["satisfied", "satisfied"], "remaining": 1 }
 ]
 ```
+
+## 予測外の観測からもう一度調べる
+
+[音声トレースの実行例](examples/forecast.ts)では、最長の区間をサーバー処理かクライアント処理と予測します。最長が通信区間だった場合に限り、別の原典で確かめます。
+
+```sh
+bun -e 'import {compareForecasts} from "./examples/forecast.ts"; console.log(["server","transport"].map(compareForecasts))'
+```
+
+二つの原典がともに通信区間を示すと、観測は `settled`、照合は `corroborated`、説明は `unexplained` です。原因を特定するにはさらに根拠が要ります。照合済みの入力は `Policy.completed`、費用と回数は `maxCost` と `remainingChecks` で渡します。順位は既定のまま使えます。仮説を絞る `balance`、期限内の特定を優先する `deadline`、情報利得単価を最大化する `value` は任意です。`Policy.focus`・`remainingBudget`・`deadlineAt`・`unavailableBackoff` と `changes.recovered` により、探索枠の分離や一時障害からの再調査を制御できます。
+
+[実装と検証記録](spec/plan/curiosity-0.4.md) · [改善計画](spec/plan/curiosity-improvements.md) · [本体への取り込み](integration/eumenes/README.md)
 
 ## 既知と未知を横断して探す
 
@@ -60,7 +72,7 @@ async function discover(graph: Graph, embed: Embed) {
 
 `statuses` を省くと検証済みの `settled` も含む全状態を対象にします。上限は既定で 10 件です。`minSimilarity` で埋め込み側の下限を指定できます。結果の `fulltext` と `embedding` には、該当した方式の順位と元のスコアが入ります。埋め込みが利用できない場合はエラーを返します。
 
-検索対象は命題の対象・述語・関係先・期間・現在の回答などです。人が読む説明は [表示名の例](examples/search.ts) のように `createSearchIndex(graph, label)` で追加できます。許可された説明だけを渡してください。証拠本文、過去の回答、調査記録は検索に使いません。索引は一つの断面に対応します。訂正、失効、忘却、閲覧範囲や表示名の変更があれば作り直します。
+検索対象は命題の対象・述語・関係先・期間・現在の回答などです。人が読む説明は [表示名の例](examples/search.ts) のように `createSearchIndex(graph, label)` で追加できます。許可された説明だけを渡してください。証拠本文、過去の回答、調査記録は検索に使いません。索引は一つの断面に対応します。`index.update(next, label?)` を使うと、同一スコープ内の変更命題だけを再インデックスし、未変更命題の埋め込みベクトルを再利用して新しい不変索引を構築できます。訂正、失効、忘却、閲覧範囲や表示名の変更があれば再構築または `update` を呼び出します。
 
 ### ローカルで試す
 
@@ -90,7 +102,8 @@ bun run verify:ruri "$model_dir"
 ```ts
 import {
   reconcileGraph, inspectGraph, selectInquiry, reviewEvidence,
-  propositionId, measurementGraph
+  propositionId, measurementGraph, compileGraph, createCatalog,
+  reconcilePartitioned, reconcileIncremental
 } from "eumenes-curiosity/graph";
 ```
 
@@ -102,6 +115,10 @@ import {
 | `reviewEvidence({ graph, candidate, policy, result })` | 最新の版、条件、証拠の型、取得元を照合し、採用案か棄却理由と試行記録を返す |
 | `propositionId(scope, target)` | 主体・範囲・対象・述語・条件・期間などから命題を識別する |
 | `measurementGraph(input, previous)` | 従来の計測定義・観測を同じグラフに写し、区間の導出と次の問いをたどれるようにする |
+| `compileGraph(graph)` | 同一断面での `inspect` / `select` / `review` 用に事前索引化した不変ハンドルを返す |
+| `createCatalog(spec)` | 述語・対象・`analogyKey` カタログに基づき LLM 提案を厳密な `Proposal` へ接地（または保留）する |
+| `reconcilePartitioned(inputs)` | 独立パーティションごとに完全性を判定し、`partial` な他区画で止めずに候補を選定する |
+| `reconcileIncremental(input)` | 変更出典・命題（提案・評価・導出を含む）の閉包だけを再計算し、非対応条件時は全量再計算へ安全にフォールバックする |
 
 [公開型](src/graph/types.ts)の `World` は、その時点で参照できる範囲の断面です。差分だけを渡すと欠けた情報を復元できません。内容が変わるたびに新しい版を与えます。`partial` では行動を選びません。件数上限で中断した場合は同じ版・時刻の断面と前回のグラフで再開できます。
 
@@ -111,7 +128,7 @@ import {
 
 ライブラリは問いの発見・照会・候補選択・証拠の照合を行います。モデルの提案には、許可された資料の参照と、その資料に支えられた起点が必要です。仮説の提案だけでは事実の採用や調査実行はできません。
 
-Eumenes 側は、本人の作業、別の会話の約束、停止、権限、予算を確認します。取得した証拠を正本に採用してから、新しい版でグラフを更新します。通常起動時の自発実行は無効です。許可された原典・保存先と照合手段を接続したホストで動きます。
+Eumenes 側は、本人の作業、別の会話の約束、停止、権限、予算を確認します。取得した証拠を正本に採用してから、新しい版でグラフを更新します。[本体用差分](integration/eumenes/README.md)を適用すると、通常の Agency 起動時に Curiosity が接続されます。自主行動が許可されていて Memory が利用可能なら、空き時間に記憶や World の出典を本人の会話と照合します。出典の一致と内容の真偽は分けて扱います。
 
 ## 音声の遅延を切り分ける例
 
@@ -163,7 +180,9 @@ import { evaluate, resolve } from "eumenes-curiosity";
 
 ```sh
 bun run verify
-(cd artifacts/pack && shasum -a 256 -c eumenes-curiosity-0.3.0.tgz.sha256)
+bun run verify:learning
+bun run verify:ab
+(cd artifacts/pack && shasum -a 256 -c eumenes-curiosity-0.4.0.tgz.sha256)
 ```
 
 `verify` は型検査、部分試験、結合試験、通し試験、ビルドと梱包、空のプロジェクトでのオフライン導入試験を順に実行します。生成物は Git の管理対象から外しています。
@@ -179,12 +198,12 @@ bun run verify
 
 ```sh
 demo_dir="$(mktemp -d)"
-cp artifacts/pack/eumenes-curiosity-0.3.0.tgz artifacts/pack/eumenes-curiosity-0.3.0.tgz.sha256 examples/roundtrip.ts examples/graph.ts examples/search.ts "$demo_dir/"
+cp artifacts/pack/eumenes-curiosity-0.4.0.tgz artifacts/pack/eumenes-curiosity-0.4.0.tgz.sha256 examples/roundtrip.ts examples/graph.ts examples/search.ts "$demo_dir/"
 (
   set -e
   cd "$demo_dir"
-  shasum -a 256 -c eumenes-curiosity-0.3.0.tgz.sha256
-  printf '%s\n' '{"private":true,"type":"module","dependencies":{"eumenes-curiosity":"file:./eumenes-curiosity-0.3.0.tgz"}}' > package.json
+  shasum -a 256 -c eumenes-curiosity-0.4.0.tgz.sha256
+  printf '%s\n' '{"private":true,"type":"module","dependencies":{"eumenes-curiosity":"file:./eumenes-curiosity-0.4.0.tgz"}}' > package.json
   bun install --offline --ignore-scripts
   bun --no-install -e 'import { eventIndex } from "./search.ts"; console.log((await eventIndex().search({mode:"fulltext",text:"市民ホール"})).hits.map(h => h.status))'
   bun --no-install -e 'import { explore } from "./graph.ts"; console.log(JSON.stringify([explore(false), explore(true)]))'
@@ -194,7 +213,7 @@ cp artifacts/pack/eumenes-curiosity-0.3.0.tgz artifacts/pack/eumenes-curiosity-0
 
 ## 検証範囲
 
-ライブラリは[検索14項目](spec/plan/graph-search.md)、グラフ43項目、[計測版の40項目](spec/plan/acceptance.md)を検証しています。配布物からの再生29項目は同じ試験の再確認です。別途、本体の World・Agency の接続と実モデルの判断を合成データで検証しました。詳しくは[検証記録](spec/plan/graph-progress.md)を参照してください。実資料の自発的な読み取り、実音声・機器、製品 DB の運用は対象外です。
+ライブラリは[検索16項目](spec/plan/graph-search.md)、グラフ87項目、[計測版の41項目](spec/plan/acceptance.md)の計144項目を検証しています。配布物からの再生36項目は同じ試験の再確認です。また `bun run verify:ab` により、シャドーモードを含む多領域の合成 A/B 比較を再現できます。0.4.0 は本体の隔離コピーで、通常のサービス組み立て、出典照合、次の判断への反映と、固定応答からの問いの採用を確認しました。[過去の実モデルの記録](spec/plan/graph-progress.md)とは区別しています。実資料の自発的な読み取り、実音声・機器、製品 DB の運用は対象外です。
 
 ## ライセンス
 

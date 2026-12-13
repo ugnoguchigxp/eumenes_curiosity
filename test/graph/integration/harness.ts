@@ -11,6 +11,7 @@ import {
   type Inquiry,
   type Claim,
   type GraphInput,
+  type Policy,
 } from "eumenes-curiosity/graph";
 import { policy, world } from "../../fixtures/graph.js";
 import { record } from "../../support/evidence.js";
@@ -98,7 +99,16 @@ export function withGraphHost(
         db.close();
         db = new Database(path);
       },
-      start(idle: string, answer: Claim) {
+      start(
+        idle: string,
+        answer:
+          | Claim
+          | {
+              failed: "unavailable" | "absent" | "expired" | "contradiction";
+              retryAfter?: number;
+            },
+        policyOverride?: Partial<Policy>,
+      ) {
         return update((s) => {
           if (
             gate.mode === "off" ||
@@ -110,7 +120,8 @@ export function withGraphHost(
           )
             return;
           const graph = refresh(s);
-          const c = selectInquiry(graph, policy).candidate;
+          const p = policyOverride ? { ...policy, ...policyOverride } : policy;
+          const c = selectInquiry(graph, p).candidate;
           if (!c || !allowed()) return;
           db.run("INSERT INTO receipt VALUES (?,?)", [c.operationKey, JSON.stringify(answer)]);
           s.pending = c;
@@ -118,7 +129,7 @@ export function withGraphHost(
           s.idle.push(idle);
         });
       },
-      recover(cut = false, unknown = false) {
+      recover(cut = false, unknown = false, policyOverride?: Partial<Policy>) {
         return update((s) => {
           const c = s.pending;
           if (!c) {
@@ -133,17 +144,34 @@ export function withGraphHost(
             .query<{ answer: string }, [string]>("SELECT answer FROM receipt WHERE id=?")
             .get(c.operationKey);
           if (!receipt || unknown) return "unknown";
+          const parsed = JSON.parse(receipt.answer) as
+            | Claim
+            | {
+                failed: "unavailable" | "absent" | "expired" | "contradiction";
+                retryAfter?: number;
+              };
+          const p = policyOverride ? { ...policy, ...policyOverride } : policy;
           const result = reviewEvidence({
             candidate: c,
             graph: refresh(s),
-            policy,
-            result: {
-              scope: s.world.scope,
-              operationKey: c.operationKey,
-              method: c.method,
-              status: "found",
-              claim: JSON.parse(receipt.answer),
-            },
+            policy: p,
+            result:
+              "failed" in parsed
+                ? {
+                    scope: s.world.scope,
+                    operationKey: c.operationKey,
+                    method: c.method,
+                    status: "failed",
+                    reason: parsed.failed,
+                    ...(parsed.retryAfter !== undefined ? { retryAfter: parsed.retryAfter } : {}),
+                  }
+                : {
+                    scope: s.world.scope,
+                    operationKey: c.operationKey,
+                    method: c.method,
+                    status: "found",
+                    claim: parsed,
+                  },
           });
           db.run("DELETE FROM receipt WHERE id=?", [c.operationKey]);
           delete s.pending;

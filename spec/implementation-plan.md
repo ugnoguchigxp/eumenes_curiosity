@@ -2,9 +2,11 @@
 
 2026年12月13日 改訂　**0.2.0 で G1〜G5 を実装。G6 は Eumenes 本体の任意接続として実装し、合成原典と実モデルで検証した。** [試験結果と運用上の境界](plan/graph-progress.md)
 
+**0.4.0** で[予測外の観測から次の問いを選ぶ処理](plan/curiosity-improvements.md)を追加した。[検証結果と本体への取り込み状況](plan/curiosity-0.4.md)を参照。
+
 **0.3.0** で[全文検索、Ruri 埋め込み検索、ハイブリッド検索](plan/graph-search.md)を追加した。取り込み先ではグラフと文書ベクトルを Eumenes の既存 SQLite に保存する。
 
-**分割探索の改善**　[第一弾](plan/graph-reconcile-phase1.md)では1回の計算で重複する処理を減らす。[第二弾は凍結した](plan/graph-reconcile-phase2.md)。
+**分割探索の改善**　[第一弾](plan/graph-reconcile-phase1.md)では入力検査と差分計算の重複を減らす3点を採用し、[検証を完了した](plan/graph-progress.md#第一弾の検証結果)。[第二弾は凍結した](plan/graph-reconcile-phase2.md)。
 
 ## 1. Eumenes の行動規範
 

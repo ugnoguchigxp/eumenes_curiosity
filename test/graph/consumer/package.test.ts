@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { check, record } from "../../support/evidence.js";
+import { REPLAY_IDS } from "../../support/manifest.js";
 import { runCommand } from "../../../scripts/command.js";
 import pkg from "../../../package.json";
 
@@ -46,6 +47,7 @@ check("GP01 offline package, license, declared graph entry and root compatibilit
   expect(readFileSync(join(installed, "LICENSE"), "utf8")).toBe(
     readFileSync(join(root, "LICENSE"), "utf8"),
   );
+  cpSync(join(root, "examples/forecast.ts"), local("forecast.ts"));
   cpSync(join(root, "examples/graph.ts"), local("example.ts"));
   cpSync(join(root, "examples/search.ts"), local("examples/search.ts"));
   const files = run([
@@ -60,6 +62,7 @@ check("GP01 offline package, license, declared graph entry and root compatibilit
     "--lib",
     "ES2022",
     "example.ts",
+    "forecast.ts",
     "examples/search.ts",
   ]);
   expect(files).toContain("eumenes-curiosity/dist/graph/index.d.ts");
@@ -73,21 +76,32 @@ check("GP01 offline package, license, declared graph entry and root compatibilit
       `
  import * as g from "eumenes-curiosity/graph"
  import * as v1 from "eumenes-curiosity"
+ import {compareForecasts} from "./forecast.ts"
  import {explore} from "./example.ts"
- console.log(JSON.stringify({exports:Object.keys(g).sort(),original:Object.keys(v1).sort(),demo:explore(false)}))
+ console.log(JSON.stringify({exports:Object.keys(g).sort(),original:Object.keys(v1).sort(),demo:explore(false),forecast:compareForecasts("transport")}))
  `,
     ]),
   );
   expect(report.original).toEqual(["evaluate", "resolve"]);
   expect(report.exports).toEqual([
+    "compileGraph",
+    "createCatalog",
     "inspectGraph",
     "measurementGraph",
     "propositionId",
     "reconcileGraph",
+    "reconcileIncremental",
+    "reconcilePartitioned",
     "reviewEvidence",
     "selectInquiry",
   ]);
   expect(report.exports).toEqual(manifest.exports["./graph"]);
+  expect(report.forecast).toMatchObject({
+    observed: "settled",
+    explained: "unexplained",
+    verification: "corroborated",
+    reads: ["timeline", "independent"],
+  });
   expect(report.demo).toEqual({
     before: 2,
     checked: "room",
@@ -120,17 +134,7 @@ function replay(suite: "graph" | "search") {
 }
 check("GP02 repeat graph host and scenarios against package", () => {
   const replays = replay("graph");
-  expect(replays.map((r) => r.name.split(" ")[0])).toEqual([
-    "GH01",
-    "GH02",
-    "GH03",
-    "GH04",
-    "GH05",
-    "GE01",
-    "GE02",
-    "GE03",
-    "GE04",
-  ]);
+  expect(replays.map((r) => r.name.split(" ")[0])).toEqual([...REPLAY_IDS.graph]);
   record({ replays });
 });
 check("SP01 installed search entry and offline integration and scenario replay", () => {
@@ -148,12 +152,6 @@ check("SP01 installed search entry and offline integration and scenario replay",
   expect(names).toEqual(["createRuriEmbedder", "createSearchIndex"]);
   expect(names).toEqual(manifest.exports["./search"]);
   const replays = replay("search");
-  expect(replays.map((r) => r.name.split(" ")[0])).toEqual([
-    "SH01",
-    "SH02",
-    "SH03",
-    "SE01",
-    "SE02",
-  ]);
+  expect(replays.map((r) => r.name.split(" ")[0])).toEqual([...REPLAY_IDS.search]);
   record({ replays });
 });

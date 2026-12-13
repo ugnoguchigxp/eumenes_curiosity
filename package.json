@@ -1,6 +1,6 @@
 {
   "name": "eumenes-curiosity",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -28,7 +28,9 @@
     "test:search:unit": "bun test ./test/search/unit",
     "test:search:integration": "bun test ./test/search/integration",
     "test:search:scenario": "bun test ./test/search/scenario",
-    "verify:ruri": "bun scripts/verify-ruri.ts"
+    "verify:ruri": "bun scripts/verify-ruri.ts",
+    "verify:learning": "bun scripts/verify-learning.ts",
+    "verify:ab": "bun scripts/verify-ab.ts"
   },
   "devDependencies": {
     "@types/bun": "1.3.14",

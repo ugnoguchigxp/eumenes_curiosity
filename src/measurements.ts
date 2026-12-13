@@ -91,7 +91,8 @@ export function measure(input: EvaluationInput, blocked: Set<string>, old?: Stat
   const questions: Question[] = [],
     holds: Hold[] = [];
   const expanded = new Set<string>();
-  let limited = false;
+  let nodeLimited = false;
+  let anyLimited = false;
   const read = reader(s, blocked);
   function walk(root: string, local: Derived[]): Hold | undefined {
     const path = new Set<string>();
@@ -99,15 +100,15 @@ export function measure(input: EvaluationInput, blocked: Set<string>, old?: Stat
       evidence: Ref[] = [],
       deps: Ref[] = [];
     let expected: [Point, Point] | undefined;
+    let depthLimited = false;
     while (id) {
       if (path.has(id)) return "cycle";
       // Exhaustion freezes expansion. Only check dependencies of already
       // confirmed values, never create new values or questions on this path.
-      if (
-        (!expanded.has(id) && expanded.size >= limits.maxNodes) ||
-        path.size > limits.maxDepth
-      )
-        limited = true;
+      if (!expanded.has(id) && expanded.size >= limits.maxNodes) nodeLimited = true;
+      if (path.size > limits.maxDepth) depthLimited = true;
+      const limited = nodeLimited || depthLimited;
+      if (limited) anyLimited = true;
       if (limited) {
         if (!previous.has(valueId(s.context, id, path.size ? "before" : "total"))) return;
       } else expanded.add(id);
@@ -191,9 +192,9 @@ export function measure(input: EvaluationInput, blocked: Set<string>, old?: Stat
       const reason = walk(root, local);
       if (reason) holds.push(reason);
       if (reason !== "cycle") for (const v of local) values.set(v.id, v);
-      if (limited && !previous.size) break;
+      if (nodeLimited && !previous.size) break;
     }
-  if (limited) holds.push("limit");
+  if (anyLimited) holds.push("limit");
   const unique = [...values.values()];
   return {
     questions,

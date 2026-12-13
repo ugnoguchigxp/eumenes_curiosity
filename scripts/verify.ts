@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import pkg from "../package.json";
+import { CASE_COUNTS, caseIds, type CasePrefix } from "../test/support/manifest.js";
 import { runCommand } from "./command.js";
 const root = resolve(import.meta.dir, ".."),
   out = join(root, "artifacts/verification");
@@ -14,20 +15,20 @@ const cases = () =>
     .trim()
     .split("\n")
     .map((l) => JSON.parse(l));
-const steps: [string, string, number][] = [
+const steps: [string, CasePrefix | "", number][] = [
   ["typecheck", "", 0],
-  ["test:unit", "U", 21],
-  ["test:graph:unit", "GU", 16],
-  ["test:search:unit", "SU", 8],
-  ["test:integration", "H", 12],
-  ["test:graph:integration", "GH", 5],
-  ["test:search:integration", "SH", 3],
-  ["test:scenario", "E", 3],
-  ["test:graph:scenario", "GE", 4],
-  ["test:search:scenario", "SE", 2],
+  ["test:unit", "U", CASE_COUNTS.U],
+  ["test:graph:unit", "GU", CASE_COUNTS.GU],
+  ["test:search:unit", "SU", CASE_COUNTS.SU],
+  ["test:integration", "H", CASE_COUNTS.H],
+  ["test:graph:integration", "GH", CASE_COUNTS.GH],
+  ["test:search:integration", "SH", CASE_COUNTS.SH],
+  ["test:scenario", "E", CASE_COUNTS.E],
+  ["test:graph:scenario", "GE", CASE_COUNTS.GE],
+  ["test:search:scenario", "SE", CASE_COUNTS.SE],
   ["pack:local", "", 0],
-  ["test:consumer", "P", 4],
-  ["test:graph:consumer", "GP", 2],
+  ["test:consumer", "P", CASE_COUNTS.P],
+  ["test:graph:consumer", "GP", CASE_COUNTS.GP],
 ];
 for (const [task, prefix, count] of steps) {
   const cmd = "bun run " + task;
@@ -35,19 +36,26 @@ for (const [task, prefix, count] of steps) {
   console.log(cmd);
   runCommand(args, root, { CURIOSITY_EVIDENCE: trace });
   commands.push(cmd);
-  if (count) {
-    const ids = cases()
-      .filter((r) => r.name.startsWith(prefix) && r.passed)
-      .map((r) => r.name.split(" ")[0])
-      .sort();
-    const expected = Array.from(
-      { length: count },
-      (_, i) => prefix + String(i + 1).padStart(2, "0"),
+  const checks: [CasePrefix | "", number][] = [[prefix, count]];
+  if (task === "test:graph:unit")
+    checks.push(
+      ["GI", CASE_COUNTS.GI],
+      ["GQ", CASE_COUNTS.GQ],
+      ["GR", CASE_COUNTS.GR],
+      ["GL", CASE_COUNTS.GL],
+      ["GA", CASE_COUNTS.GA],
     );
-    if (JSON.stringify(ids) !== JSON.stringify(expected))
-      throw new Error("Missing or duplicate cases in " + task);
-    console.log(ids.length + " groups passed");
-  }
+  for (const [prefix, count] of checks)
+    if (count && prefix) {
+      const ids = cases()
+        .filter((r) => r.name.startsWith(prefix) && r.passed)
+        .map((r) => r.name.split(" ")[0])
+        .sort();
+      const expected = caseIds(prefix);
+      if (JSON.stringify(ids) !== JSON.stringify(expected))
+        throw new Error("Missing or duplicate cases in " + task);
+      console.log(ids.length + " groups passed");
+    }
 }
 const rows = cases();
 const evidence = (id: string) => rows.find((r) => r.name.startsWith(id + " ")).traces;

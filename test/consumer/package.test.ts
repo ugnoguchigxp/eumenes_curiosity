@@ -13,6 +13,7 @@ import { join, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { check, record } from "../support/evidence.js";
+import { REPLAY_IDS } from "../support/manifest.js";
 import { runCommand } from "../../scripts/command.js";
 import pkg from "../../package.json";
 
@@ -200,23 +201,7 @@ check("P04 repeat all integration and end-to-end cases from isolated install", (
     .trim()
     .split("\n")
     .map((l) => JSON.parse(l));
-  expect(rows.map((r) => r.name.split(" ")[0])).toEqual([
-    "H01",
-    "H02",
-    "H03",
-    "H04",
-    "H05",
-    "H06",
-    "H07",
-    "H08",
-    "H09",
-    "H10",
-    "H11",
-    "H12",
-    "E01",
-    "E02",
-    "E03",
-  ]);
+  expect(rows.map((r) => r.name.split(" ")[0])).toEqual([...REPLAY_IDS.core]);
   for (const r of rows) expect(r.passed).toBeTrue();
   // The first process ends after the provider commits and before the host
   // saves the receipt ID. No ticket is passed between the three processes.
