@@ -194,7 +194,7 @@ cp artifacts/pack/eumenes-curiosity-0.3.0.tgz artifacts/pack/eumenes-curiosity-0
 
 ## 検証範囲
 
-ライブラリは[検索14項目](spec/plan/graph-search.md)、グラフ35項目、[計測版の40項目](spec/plan/acceptance.md)を検証しています。配布物からの再生29項目は同じ試験の再確認です。別途、本体の World・Agency の接続と実モデルの判断を合成データで検証しました。詳しくは[検証記録](spec/plan/graph-progress.md)を参照してください。実資料の自発的な読み取り、実音声・機器、製品 DB の運用は対象外です。
+ライブラリは[検索14項目](spec/plan/graph-search.md)、グラフ43項目、[計測版の40項目](spec/plan/acceptance.md)を検証しています。配布物からの再生29項目は同じ試験の再確認です。別途、本体の World・Agency の接続と実モデルの判断を合成データで検証しました。詳しくは[検証記録](spec/plan/graph-progress.md)を参照してください。実資料の自発的な読み取り、実音声・機器、製品 DB の運用は対象外です。
 
 ## ライセンス
 
